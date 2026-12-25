@@ -255,9 +255,13 @@ enabling:
    `https+insecure://localhost` with Serve port `5800` (the hook appends `:<port>` to the target
    itself; Serve then accepts the self-signed cert), or turn
    `SECURE_CONNECTION` off and rely on Tailscale's HTTPS (then web authentication is off too).
-4. To make the GUI reachable **only** through the tailnet, set `WEB_LOCALHOST_ONLY=1` and remove
+4. After the first login the hook warns that the node key expires (180 days): disable key
+   expiry for the `rgb` machine in the Tailscale admin console
+   (https://login.tailscale.com/admin/machines), or the GUI drops off the tailnet until you log
+   in again.
+5. To make the GUI reachable **only** through the tailnet, set `WEB_LOCALHOST_ONLY=1` and remove
    the 5800 host port; Serve still reaches it on `localhost`.
-5. Enable "Use Tailscale", start, and open the login URL printed in the container log once.
+6. Enable "Use Tailscale", start, and open the login URL printed in the container log once.
    OpenRGB starts only after that login.
 
 Result: `https://rgb.<tailnet>.ts.net/` (GUI). The SDK port is not forwarded through the
