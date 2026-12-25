@@ -40,7 +40,8 @@ fetch() {
     # --retry-max-time keeps a 429 Retry-After of an hour from stalling the build. curl then
     # exits 0 despite --fail when it gives up on a 429, so the status code is checked here.
     local response status
-    response="$(curl --globoff --fail --location --retry 3 --retry-max-time 60 --silent \
+    response="$(curl --globoff --fail --location --proto '=https' --proto-redir '=https' \
+        --connect-timeout 10 --max-time 120 --retry 3 --retry-max-time 60 --silent \
         --show-error --write-out '\n%{http_code}' "${headers[@]}" "$1")" || return 1
     status="${response##*$'\n'}"
     if [ "$status" != 200 ]; then

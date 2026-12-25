@@ -33,7 +33,12 @@ repos=()
 extra=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -t) image="${2:?-t needs IMAGE}"; image="${image%%:*}"; shift 2 ;;
+        -t)
+            image="${2:?-t needs IMAGE}"
+            # Strip a :tag, but not a registry port (localhost:5000/x).
+            [[ "${image##*/}" == *:* ]] && image="${image%:*}"
+            shift 2
+            ;;
         --push) push=1; shift ;;
         --repo) repos+=("${2:?--repo needs REPO}"); shift 2 ;;
         *) extra+=("$1"); shift ;;
@@ -91,6 +96,17 @@ docker build -f "${context}/Dockerfile.gui" "${tag_args[@]}" \
 
 ((push)) || exit 0
 [[ "$revision" != *-dirty ]] || die "refusing to push a build from a dirty checkout"
+[[ -n "$(git branch -r --contains HEAD 2>/dev/null)" ]] \
+    || die "refusing to push: HEAD is not on any remote branch (push the commit first)"
+# The <version>-<rev> tag is immutable: refuse to overwrite one that already exists anywhere.
+for repo in "${repos[@]}"; do
+    for t in "${tags[@]}"; do
+        [[ "${t##*:}" =~ -[0-9a-f]{7}$ ]] || continue
+        if docker buildx imagetools inspect "${repo}:${t##*:}" >/dev/null 2>&1; then
+            die "${repo}:${t##*:} already exists; commit a change for a new revision tag"
+        fi
+    done
+done
 for repo in "${repos[@]}"; do
     for t in "${tags[@]}"; do
         remote="${repo}:${t##*:}"

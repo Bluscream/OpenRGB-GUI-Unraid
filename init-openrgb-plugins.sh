@@ -8,7 +8,10 @@
 #   /config/plugins drop-in folder: every *.so here is mirrored into OpenRGB's plugin folder on
 #                   each start (any content change, including a downgrade, replaces the copy).
 #   PLUGIN_DEST     OpenRGB's plugin folder (default $XDG_CONFIG_HOME/OpenRGB/plugins).
-#   PLUGIN_DOWNLOAD_TIMEOUT  seconds per download (default 180).
+#   PLUGIN_DOWNLOAD_TIMEOUT  seconds per download, retries included (default 180).
+#
+# Two sources must not share a file name: the first one wins (URLs before drop-ins), later ones
+# are skipped with a log line.
 #
 # Every file installed from either source is recorded in a manifest (/config/.openrgb-plugins.tsv:
 # source, file, sha256 of the installed .so, sha256 pin). A managed file whose source is gone (URL removed from PLUGIN_URLS,
@@ -41,8 +44,10 @@ is_elf() { [[ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" == 7f4
 
 load_manifest() {
     [[ -f "$MANIFEST" ]] || return 0
-    local src file sha pin
-    while IFS=$'\t' read -r src file sha pin; do
+    local line src file sha pin
+    while IFS= read -r line; do
+        # Tab is IFS whitespace (empty fields would collapse), so split on a non-whitespace byte.
+        IFS=$'\x1f' read -r src file sha pin <<<"${line//$'\t'/$'\x1f'}"
         [[ -n "$src" && -n "$file" && "$file" != */* ]] || continue
         old_file["$src"]="$file"
         old_sha["$src"]="$sha"
@@ -56,6 +61,15 @@ record() {
     new_file["$src"]="$file"
     new_sha["$src"]="$sha"
     new_pin["$src"]="$pin"
+}
+
+# claimed_by_other KEY NAME: another source already installed NAME in this run
+claimed_by_other() {
+    local k
+    for k in "${!new_file[@]}"; do
+        [[ "$k" != "$1" && "${new_file[$k]}" == "$2" ]] && return 0
+    done
+    return 1
 }
 
 # place SRC_FILE NAME: atomically install a verified file into PLUGIN_DEST
@@ -116,6 +130,11 @@ install_url() {
     fi
 
     local dest="${PLUGIN_DEST}/${name}" key="url:${url}"
+    if claimed_by_other "$key" "$name"; then
+        log "skipping (another source already provides ${name}): $url"
+        failed=$((failed + 1))
+        return
+    fi
     if [[ -f "$dest" ]] && up_to_date "$key" "$name" "$dest" "$pin"; then
         log "already present: $name"
         record "$key" "$name" "$(sha_of "$dest")" "$pin"
@@ -126,7 +145,7 @@ install_url() {
     tmp="$(mktemp -d)"
     log "downloading $url"
     if ! curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
-        --connect-timeout 10 --max-time "$TIMEOUT" --retry 3 --retry-delay 2 --retry-all-errors \
+        --connect-timeout 10 --max-time "$TIMEOUT" --retry 3 --retry-delay 2 --retry-all-errors --retry-max-time "$TIMEOUT" \
         -o "${tmp}/${file}" "$url"; then
         log "download failed, continuing without it: $url"
         failed=$((failed + 1))
@@ -179,7 +198,11 @@ mirror_dropins() {
         [[ -f "$so" ]] || continue
         name="$(basename "$so")"
         dest="${PLUGIN_DEST}/${name}"
-        if [[ -f "$dest" ]] && cmp -s "$so" "$dest"; then
+        if claimed_by_other "dropin:${name}" "$name"; then
+            log "ignoring drop-in ${name}: a PLUGIN_URLS entry already provides that file"
+            failed=$((failed + 1))
+            continue
+        elif [[ -f "$dest" ]] && cmp -s "$so" "$dest"; then
             skipped=$((skipped + 1))
         elif ! is_elf "$so"; then
             log "not an ELF file, ignoring drop-in: $name"

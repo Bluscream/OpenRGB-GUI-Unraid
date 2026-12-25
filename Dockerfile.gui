@@ -9,6 +9,8 @@
 #   OPENRGB_REQUESTED the selector the user asked for (label only; build.sh fills it)
 #   OPENRGB_BUILD    auto (default) | deb | source   (see scripts/fetch-openrgb.sh)
 #   ALLOW_UNVERIFIED 1: accept downloads missing from checksums.txt (default: fail)
+#   REQUIRE_DEFAULT_PLUGIN 1: fail a stable build when no default Effects plugin is found
+#   HIDAPI_VERSION   override the hidapi-hotplug version (default: set in scripts/fetch-openrgb.sh)
 #   ALLOW_NO_DIALOG_HASH 1: build even when the I2C dialog text is not found in the binary
 #   GITLAB_TOKEN     pass as a build secret (--secret id=gitlab_token) for alpha/commit lookups
 #
@@ -18,7 +20,7 @@
 
 ARG BASE_IMAGE=jlesage/baseimage-gui:debian-13-v4.15.4@sha256:565e4532f0f76c1d903130250fe610acad39de5145b04fceaefca2d37f8f0be3
 ARG DEBIAN_IMAGE=debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
-ARG HIDAPI_VERSION=0.15.0
+ARG HIDAPI_VERSION=
 
 # ------------------------------------------------------------------------------------------------
 FROM ${DEBIAN_IMAGE} AS fetch
@@ -26,6 +28,7 @@ ARG OPENRGB_VERSION=latest
 ARG OPENRGB_BUILD=auto
 ARG HIDAPI_VERSION
 ARG ALLOW_UNVERIFIED=0
+ARG REQUIRE_DEFAULT_PLUGIN=0
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl jq \
@@ -35,7 +38,7 @@ COPY checksums.txt /build/checksums.txt
 RUN --mount=type=secret,id=gitlab_token,required=false \
     if [ -s /run/secrets/gitlab_token ]; then GITLAB_TOKEN="$(cat /run/secrets/gitlab_token)"; export GITLAB_TOKEN; fi \
     && OPENRGB_VERSION="$OPENRGB_VERSION" OPENRGB_BUILD="$OPENRGB_BUILD" HIDAPI_VERSION="$HIDAPI_VERSION" \
-       ALLOW_UNVERIFIED="$ALLOW_UNVERIFIED" /build/scripts/fetch-openrgb.sh /out
+       ALLOW_UNVERIFIED="$ALLOW_UNVERIFIED" REQUIRE_DEFAULT_PLUGIN="$REQUIRE_DEFAULT_PLUGIN" /build/scripts/fetch-openrgb.sh /out
 
 # ------------------------------------------------------------------------------------------------
 # OpenRGB shows a modal "I2C/SMBus interfaces failed to initialize" box when it cannot open
@@ -76,7 +79,7 @@ LABEL org.opencontainers.image.title="OpenRGB GUI" \
       org.opencontainers.image.description="OpenRGB with a web (noVNC) GUI and SDK server, for Unraid" \
       org.opencontainers.image.source="https://github.com/Bluscream/OpenRGB-GUI-Unraid" \
       org.opencontainers.image.url="https://github.com/Bluscream/OpenRGB-GUI-Unraid" \
-      org.opencontainers.image.licenses="GPL-2.0" \
+      org.opencontainers.image.licenses="MIT AND GPL-2.0-or-later" \
       org.opencontainers.image.version="${OPENRGB_RESOLVED_VERSION}" \
       org.openrgb.requested="${OPENRGB_REQUESTED}" \
       org.openrgb.pin="${OPENRGB_VERSION}" \
@@ -97,10 +100,6 @@ ENV KEEP_APP_RUNNING=1 \
     PLUGIN_URLS= \
     OPENRGB_EXTRA_ARGS=
 
-COPY --from=fetch /out/ /tmp/openrgb/
-COPY --from=dialoghash /out/i2c-dialog-hash /tmp/openrgb/
-COPY OpenRGB.png /tmp/openrgb/OpenRGB.png
-
 # Runtime: the OpenRGB package pulls its Qt 6 and libusb dependencies through apt.
 # Libraries plugins link to but OpenRGB itself does not: libsensors5 + libgtop-2.0-11 (Hardware
 # Sync), libasound2 (audio effects in the Rust Effects plugin), libopenal1 + libpipewire (official
@@ -108,19 +107,22 @@ COPY OpenRGB.png /tmp/openrgb/OpenRGB.png
 # No i2c-tools: OpenRGB talks to /dev/i2c-* itself, and the package drags in ~55 MB of Perl.
 # add-pkg is the baseimage's apt wrapper: it gives postinst scripts a usable /var/log
 # (a symlink to /config/log at runtime) and cleans the apt lists.
-# All downloads were verified in the fetch stage (checksums.txt).
-RUN set -eux; \
+# All downloads were verified in the fetch stage (checksums.txt). They are bind-mounted rather
+# than copied, so the .debs never end up in an image layer.
+RUN --mount=type=bind,from=fetch,source=/out,target=/tmp/openrgb \
+    --mount=type=bind,from=dialoghash,source=/out,target=/tmp/dialoghash \
+    --mount=type=bind,source=OpenRGB.png,target=/tmp/OpenRGB.png \
+    set -eux; \
     add-pkg ca-certificates curl jq \
         libsensors5 libgtop-2.0-11 libasound2t64 libopenal1 libpipewire-0.3-0t64 libqt6svg6 libqt6opengl6 libqt6openglwidgets6 \
         libqt6network6 libqt6websockets6 libqt6core5compat6 qt6-image-formats-plugins; \
     add-pkg /tmp/openrgb/hidapi-hidraw0.deb /tmp/openrgb/hidapi-libusb0.deb /tmp/openrgb/openrgb.deb; \
     install -D -m 0644 /tmp/openrgb/build.env /usr/share/openrgb-container/build.env; \
-    install -m 0644 /tmp/openrgb/i2c-dialog-hash /usr/share/openrgb-container/i2c-dialog-hash; \
-    install_app_icon.sh /tmp/openrgb/OpenRGB.png; \
+    install -m 0644 /tmp/dialoghash/i2c-dialog-hash /usr/share/openrgb-container/i2c-dialog-hash; \
+    install_app_icon.sh /tmp/OpenRGB.png; \
     version="$(sed -n 's/^OPENRGB_RESOLVED_VERSION=//p' /usr/share/openrgb-container/build.env)"; \
     set-cont-env APP_NAME "OpenRGB"; \
     set-cont-env APP_VERSION "${version:-$OPENRGB_RESOLVED_VERSION}"; \
-    rm -rf /tmp/openrgb; \
     openrgb --version
 
 COPY --chmod=0755 startapp.sh /startapp.sh

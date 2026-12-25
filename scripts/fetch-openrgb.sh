@@ -30,6 +30,8 @@ set -Eeuo pipefail
 readonly CODEBERG_API="https://codeberg.org/api/v1/repos/OpenRGB/OpenRGB"
 readonly CODEBERG_GIT="https://codeberg.org/OpenRGB/OpenRGB.git"
 readonly EFFECTS_API="https://codeberg.org/api/v1/repos/OpenRGB/OpenRGBEffectsPlugin"
+# The only place the hidapi-hotplug version is set (Dockerfile.gui passes HIDAPI_VERSION only when
+# overridden on the command line).
 readonly HIDAPI_VERSION="${HIDAPI_VERSION:-0.15.0}"
 readonly HIDAPI_URL="https://codeberg.org/OpenRGB/hidapi-hotplug/releases/download/hidapi-hotplug-${HIDAPI_VERSION}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -178,9 +180,11 @@ default_plugin_urls() {
     sha="$(pinned_sha "$name")"
     if [[ -n "$sha" ]]; then
         printf '%s#sha256=%s\n' "$url" "$sha"
-    else
+    elif [[ "${ALLOW_UNVERIFIED:-0}" == 1 ]]; then
         log "WARNING: default plugin ${name} is not in checksums.txt; the container installs it unverified"
         printf '%s\n' "$url"
+    else
+        die "default plugin ${name} is not in checksums.txt (add its sha256, or set ALLOW_UNVERIFIED=1)"
     fi
 }
 
@@ -224,8 +228,8 @@ main() {
     if [[ -z "$version" ]]; then
         # Same scheme as resolve-openrgb.sh's pipeline builds: <base>.git<date>.<short sha>
         date="$(date --utc --date="${published:-now}" +%Y%m%d 2>/dev/null || date --utc +%Y%m%d)"
-        base="${pkg_version%%[-~+]*}"
-        base="${base%%.git*}"
+        # major.minor, like the release tag the resolver uses (release_1.1 -> 1.1, not 1.1.0)
+        base="$(sed -E 's/^([0-9]+\.[0-9]+).*/\1/' <<<"$pkg_version")"
         version="${base}.git${date}.${commit:0:8}"
     fi
 

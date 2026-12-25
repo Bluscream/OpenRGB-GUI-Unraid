@@ -4,8 +4,8 @@
 and an always-on OpenRGB SDK server so other OpenRGB instances, Home Assistant, scripts and SDK
 clients can reach it.
 
-Image: `ghcr.io/bluscream/openrgb-gui-unraid` or `docker.io/bluscream1/openrgb-gui-unraid`
-(tags below).
+Image: `bluscream1/openrgb-gui-unraid` on Docker Hub (tags below). A copy is pushed to
+`ghcr.io/bluscream/openrgb-gui-unraid`, which is only pullable once that package is public.
 
 Fork of [cajuncoding/OpenRGB-GUI-Unraid](https://github.com/cajuncoding/OpenRGB-GUI-Unraid)
 (itself based on [swensorm/openrgb-docker](https://github.com/swensorm/openrgb-docker)). Changes
@@ -24,7 +24,7 @@ in this fork:
 
 | Tag | Meaning |
 | :--- | :--- |
-| `1.1-<rev>` (e.g. `1.1-0a1b2c3`) | Immutable: OpenRGB 1.1 built from this repo's commit `<rev>`. Pin deployments to this. |
+| `1.1-<rev>` (e.g. `1.1-0a1b2c3`) | Immutable: OpenRGB 1.1 built from this repo's commit `<rev>`. Pin deployments to this. `build.sh --push` refuses to overwrite one that already exists, and to push a commit that is not on a remote branch. |
 | `1.1` | Newest image build of OpenRGB 1.1 |
 | `latest` / `beta` / `alpha` | Newest build of that channel (moves only when that channel is built by name) |
 
@@ -46,7 +46,7 @@ in this fork:
 | `OPENRGB_EXTRA_ARGS` | | Extra `openrgb` arguments, split like a shell (quotes group words, nothing is evaluated) |
 | `OPENRGB_KEEP_LOGS` | `20` | OpenRGB log files kept in `/config/xdg/config/OpenRGB/logs` |
 | `OPENRGB_PLUGIN_WATCHDOG` | `120` | Seconds after start to warn in the log if no plugin loaded (a dialog is probably open); `0` disables |
-| `PLUGIN_DOWNLOAD_TIMEOUT` | `180` | Seconds per plugin download |
+| `PLUGIN_DOWNLOAD_TIMEOUT` | `180` | Seconds per plugin download, retries included. Two sources with the same file name: the first wins, the rest are skipped |
 | `OPENRGB_NOAUTOCONNECT` | `1` | Pass `--noautoconnect` (don't connect to other local OpenRGB servers) |
 | `OPENRGB_HIDE_I2C_WARNING` | `1` | Pre-dismiss the I2C warning dialog |
 | `OPENRGB_SKIP_ZONE_CHECKS` | `1` | Skip the modal "unconfigured zones" dialog after detection |
@@ -138,7 +138,7 @@ The container needs no devices for the GUI and SDK server; it then shows only ne
 
   ```sh
   # once:
-  docker run --rm --entrypoint cat ghcr.io/bluscream/openrgb-gui-unraid:latest \
+  docker run --rm --entrypoint cat bluscream1/openrgb-gui-unraid:latest \
       /usr/lib/udev/rules.d/60-openrgb.rules \
     | sed 's/TAG+="uaccess"/GROUP="users", MODE="0660"/' > /boot/config/60-openrgb.rules
   # in /boot/config/go:
@@ -178,8 +178,10 @@ tag/commit built), `org.opencontainers.image.revision`/`created`/`version`, and
 Upstream publishes no checksums or signatures, so [`checksums.txt`](checksums.txt) pins the
 sha256 of every file the build downloads (OpenRGB `.deb`, hidapi-hotplug packages, default
 Effects plugin). An asset missing from the list fails the build unless `ALLOW_UNVERIFIED=1`; the
-log then prints its hash to add. A listed asset with another hash always fails. Building a new
-OpenRGB release means adding its lines first:
+log then prints its hash to add. A listed asset with another hash always fails. This includes
+the default Effects plugin; build with `REQUIRE_DEFAULT_PLUGIN=1` (`--build-arg`) to also fail a
+stable build when Codeberg lists no plugin for it. Building a new OpenRGB release means adding its
+lines (the `.deb` and the plugin) first:
 
 ```sh
 curl -fsSLO https://codeberg.org/OpenRGB/OpenRGB/releases/download/release_X.Y/openrgb_X.Y_amd64_trixie_<sha>.deb
@@ -221,7 +223,8 @@ The GitHub workflow (`.github/workflows/build-docker.yml`) runs only on manual d
 
 - **Plugins not loaded**: `docker logs OpenRGB | grep -E 'PluginManager|init-openrgb-plugins'`.
   A Qt 5 / plugin API 4 build is rejected by OpenRGB. "no plugin loaded …s after start" from the
-  watchdog means a modal dialog is open: open the web GUI and close it.
+  watchdog means a modal dialog is open: open the web GUI and close it (The watchdog runs only at log level
+  verbose, debug or trace, since only those log plugin loads.)
 - **Container unhealthy**: `docker inspect --format '{{json .State.Health}}' OpenRGB`; the
   health check needs the SDK server to answer a protocol handshake.
 - **Web GUI asks for a login you don't know**: the credentials are the
@@ -275,4 +278,5 @@ too.)
 
 ## License
 
-GPL-2.0, like OpenRGB. See [LICENSE](LICENSE).
+This repository's files: MIT, see [LICENSE](LICENSE). The image bundles OpenRGB, which is
+GPL-2.0-or-later.

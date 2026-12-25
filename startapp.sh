@@ -11,6 +11,8 @@ warn() { printf '[startapp] %s\n' "$*" >&2; }
 
 mkdir -p "$CONFIG_DIR"
 [[ -s "$CONFIG" ]] || printf '{}\n' >"$CONFIG"
+# UMASK=0077 only covers new files; configs from older images (with plugin tokens) stay 0644.
+chmod -R go-rwx "$CONFIG_DIR" 2>/dev/null || warn "could not restrict permissions on ${CONFIG_DIR}"
 
 # edit_config JQ_FILTER WHAT: rewrite OpenRGB.json atomically (temp file in the same directory, then
 # rename), so a crash or full disk never leaves a truncated config.
@@ -18,7 +20,7 @@ edit_config() {
     local filter="$1" what="$2" tmp
     tmp="$(mktemp "${CONFIG}.XXXXXX")"
     if jq "$filter" "$CONFIG" >"$tmp" && [[ -s "$tmp" ]]; then
-        chmod --reference="$CONFIG" "$tmp" 2>/dev/null || true
+        chmod 600 "$tmp"
         mv -f "$tmp" "$CONFIG"
     else
         rm -f "$tmp"
@@ -65,16 +67,20 @@ args=(--gui --server --server-host "${OPENRGB_SERVER_HOST:-0.0.0.0}" --server-po
 [[ -n "${OPENRGB_INITIAL_PROFILE:-}" ]] && args+=(--profile "$OPENRGB_INITIAL_PROFILE")
 if [[ -n "${OPENRGB_EXTRA_ARGS:-}" ]]; then
     # xargs splits like a shell (single/double quotes group words) without evaluating anything.
-    if ! mapfile -t extra < <(xargs -n 1 printf '%s\n' <<<"$OPENRGB_EXTRA_ARGS"); then
+    # Command substitution (not process substitution) so xargs' exit status is checked.
+    if ! raw="$(xargs -n 1 printf '%s\n' <<<"$OPENRGB_EXTRA_ARGS")"; then
         warn "cannot parse OPENRGB_EXTRA_ARGS (unbalanced quotes?): $OPENRGB_EXTRA_ARGS"
         exit 1
     fi
+    mapfile -t extra <<<"$raw"
     args+=("${extra[@]}")
 fi
 
 # Watchdog: if no plugin was loaded within OPENRGB_PLUGIN_WATCHDOG seconds, a modal dialog is most
 # likely blocking OpenRGB (e.g. upstream reworded the I2C warning). Say so loudly in the log.
+# "Loaded plugin" is only logged at verbose level or above, so skip it at quieter levels.
 watchdog="${OPENRGB_PLUGIN_WATCHDOG:-120}"
+case "${OPENRGB_LOGLEVEL:-}" in verbose | debug | trace) ;; *) watchdog=0 ;; esac
 if [[ "$watchdog" =~ ^[1-9][0-9]*$ && -n "$(find "${CONFIG_DIR}/plugins" -maxdepth 1 -name '*.so' -print -quit 2>/dev/null)" ]]; then
     marker="$(mktemp)"
     (
