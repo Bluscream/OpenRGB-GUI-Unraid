@@ -123,6 +123,22 @@ The GitHub workflow (`.github/workflows/build-docker.yml`) runs only on manual d
 [`Bluscream/Unraid-Templates` → `openrgb-gui-unraid.xml`](https://github.com/Bluscream/Unraid-Templates):
 unprivileged, appdata `/mnt/user/appdata/openrgb`, WebUI on port 5800, SDK on 6742.
 
+### Tailscale (Unraid's built-in hook)
+
+The template ships the Tailscale fields **disabled**, preset for hostname `rgb`, HTTPS Serve of
+the noVNC port 5800 and state in `/config/.tailscale_state`. Before enabling:
+
+1. Delete any stale `rgb` machine in the Tailscale admin console (or the node becomes `rgb-1`).
+2. Keep the `ORG_CMD=/init` variable: the hook replaces the entrypoint and starts `ORG_CMD`;
+   without it the container exits with a working tunnel and no OpenRGB.
+3. Enable "Use Tailscale", start, and open the login URL printed in the container log once.
+   OpenRGB starts only after that login.
+
+The hook runs tailscaled with userspace networking and serves only one HTTP port, so the
+image adds a raw TCP forward for the SDK (`tailscale serve --tcp 6742`, from
+`/etc/cont-init.d/60-tailscale-sdk.sh`; `TAILSCALE_SDK_SERVE=0` disables it). Result:
+`https://rgb.<tailnet>.ts.net/` (GUI) and `rgb.<tailnet>.ts.net:6742` (SDK).
+
 ## Controlling it from elsewhere
 
 Point any OpenRGB SDK client at `SERVER:6742`: another OpenRGB (Settings → SDK Client → add
