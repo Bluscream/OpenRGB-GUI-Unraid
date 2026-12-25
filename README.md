@@ -134,10 +134,9 @@ the noVNC port 5800 and state in `/config/.tailscale_state`. Before enabling:
 3. Enable "Use Tailscale", start, and open the login URL printed in the container log once.
    OpenRGB starts only after that login.
 
-The hook runs tailscaled with userspace networking and serves only one HTTP port, so the
-image adds a raw TCP forward for the SDK (`tailscale serve --tcp 6742`, from
-`/etc/cont-init.d/60-tailscale-sdk.sh`; `TAILSCALE_SDK_SERVE=0` disables it). Result:
-`https://rgb.<tailnet>.ts.net/` (GUI) and `rgb.<tailnet>.ts.net:6742` (SDK).
+Result: `https://rgb.<tailnet>.ts.net/` (GUI). The SDK port is not forwarded through the
+container's Tailscale node; reach it via the Unraid host's tailnet name, e.g.
+`<server>.<tailnet>.ts.net:6742` (the published port).
 
 ## Controlling it from elsewhere
 

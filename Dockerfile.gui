@@ -103,7 +103,6 @@ RUN set-cont-env APP_NAME "OpenRGB" \
 
 COPY --chmod=0755 startapp.sh /startapp.sh
 COPY --chmod=0755 init-openrgb-plugins.sh /init-openrgb-plugins.sh
-COPY --chmod=0755 rootfs/etc/cont-init.d/60-tailscale-sdk.sh /etc/cont-init.d/60-tailscale-sdk.sh
 
 # 5800 web GUI (noVNC), 5900 VNC, 6742 OpenRGB SDK server
 EXPOSE 5800 5900 6742
