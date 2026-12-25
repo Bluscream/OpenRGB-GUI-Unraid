@@ -2,49 +2,59 @@
 # Started by the baseimage's app service: installs plugins, then runs OpenRGB with its SDK server.
 set -euo pipefail
 
+readonly CONFIG_DIR="${XDG_CONFIG_HOME:-/config/xdg/config}/OpenRGB"
+readonly CONFIG="${CONFIG_DIR}/OpenRGB.json"
+
+warn() { printf '[startapp] %s\n' "$*" >&2; }
+
 /init-openrgb-plugins.sh
+
+mkdir -p "$CONFIG_DIR"
+[[ -s "$CONFIG" ]] || printf '{}\n' >"$CONFIG"
+
+# edit_config JQ_FILTER WHAT: rewrite OpenRGB.json atomically (temp file in the same directory, then
+# rename), so a crash or full disk never leaves a truncated config.
+edit_config() {
+    local filter="$1" what="$2" tmp
+    tmp="$(mktemp "${CONFIG}.XXXXXX")"
+    if jq "$filter" "$CONFIG" >"$tmp" && [[ -s "$tmp" ]]; then
+        chmod --reference="$CONFIG" "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$CONFIG"
+    else
+        rm -f "$tmp"
+        warn "could not update ${CONFIG}; ${what} may block plugin loading"
+    fi
+}
 
 # Mark the "I2C/SMBus interfaces failed" box as "don't show again": nobody sits in front of a
 # container to close it, and OpenRGB loads plugins only once it is closed.
-hide_i2c_warning() {
-    local hash config tmp
-    hash="$(cat /usr/share/openrgb-container/i2c-dialog-hash 2>/dev/null)"
-    [[ "$hash" =~ ^[0-9]+$ ]] || return 0
-    config="${XDG_CONFIG_HOME:-/config/xdg/config}/OpenRGB/OpenRGB.json"
-    mkdir -p "$(dirname "$config")"
-    [[ -s "$config" ]] || printf '{}\n' >"$config"
-    tmp="$(mktemp)"
-    # The hash is a 64-bit integer: jq 1.7 keeps the precision of number literals in the
-    # filter, but not of numbers passed through --arg/--argjson.
-    if jq ".LogManager.dialog_no_show_hashes |= ((. // []) + [${hash}] | unique)" "$config" >"$tmp"; then
-        cat "$tmp" >"$config"
+if [[ "${OPENRGB_HIDE_I2C_WARNING:-1}" == 1 ]]; then
+    hash="$(cat /usr/share/openrgb-container/i2c-dialog-hash 2>/dev/null || true)"
+    if [[ "$hash" =~ ^[0-9]+$ ]]; then
+        # The hash is a 64-bit integer: jq 1.7 keeps the precision of number literals in the
+        # filter, but not of numbers passed through --arg/--argjson.
+        edit_config ".LogManager.dialog_no_show_hashes |= ((. // []) + [${hash}] | unique)" "the I2C warning"
     else
-        printf '[startapp] could not update %s; the I2C warning may block plugin loading\n' "$config" >&2
+        warn "no I2C dialog hash in this image; the I2C warning may block plugin loading"
     fi
-    rm -f "$tmp"
-}
-[[ "${OPENRGB_HIDE_I2C_WARNING:-1}" == 1 ]] && hide_i2c_warning
+fi
 
 # The modal "resize unconfigured zones" dialog after detection likewise blocks plugin loading
 # until someone closes it in the web GUI. Zones stay resizable per device in the GUI.
-skip_zone_checks() {
-    local config tmp
-    config="${XDG_CONFIG_HOME:-/config/xdg/config}/OpenRGB/OpenRGB.json"
-    [[ -s "$config" ]] || printf '{}\n' >"$config"
-    tmp="$(mktemp)"
-    if jq '.UserInterface.run_zone_checks = false' "$config" >"$tmp"; then
-        cat "$tmp" >"$config"
-    else
-        printf '[startapp] could not update %s; the zone check may block plugin loading\n' "$config" >&2
-    fi
-    rm -f "$tmp"
-}
-[[ "${OPENRGB_SKIP_ZONE_CHECKS:-1}" == 1 ]] && skip_zone_checks
+[[ "${OPENRGB_SKIP_ZONE_CHECKS:-1}" == 1 ]] \
+    && edit_config '.UserInterface.run_zone_checks = false' "the zone check"
+
+# OpenRGB writes one log file per start and never prunes them.
+keep="${OPENRGB_KEEP_LOGS:-20}"
+if [[ "$keep" =~ ^[0-9]+$ && -d "${CONFIG_DIR}/logs" ]]; then
+    find "${CONFIG_DIR}/logs" -maxdepth 1 -type f -printf '%T@ %p\n' | sort -rn | tail -n +"$((keep + 1))" \
+        | cut -d' ' -f2- | xargs -r -d '\n' rm -f --
+fi
 
 port="${OPENRGB_SERVER_PORT:-6742}"
 # openrgb --help documents the server port range as 1024-65535.
 if ! [[ "$port" =~ ^[0-9]+$ ]] || ((port < 1024 || port > 65535)); then
-    printf '[startapp] invalid OPENRGB_SERVER_PORT: %s\n' "$port" >&2
+    warn "invalid OPENRGB_SERVER_PORT: $port"
     exit 1
 fi
 
@@ -54,8 +64,28 @@ args=(--gui --server --server-host "${OPENRGB_SERVER_HOST:-0.0.0.0}" --server-po
 [[ -n "${OPENRGB_LOGLEVEL:-}" ]] && args+=(--loglevel "$OPENRGB_LOGLEVEL" -v)
 [[ -n "${OPENRGB_INITIAL_PROFILE:-}" ]] && args+=(--profile "$OPENRGB_INITIAL_PROFILE")
 if [[ -n "${OPENRGB_EXTRA_ARGS:-}" ]]; then
-    read -r -a extra <<<"$OPENRGB_EXTRA_ARGS"
+    # xargs splits like a shell (single/double quotes group words) without evaluating anything.
+    if ! mapfile -t extra < <(xargs -n 1 printf '%s\n' <<<"$OPENRGB_EXTRA_ARGS"); then
+        warn "cannot parse OPENRGB_EXTRA_ARGS (unbalanced quotes?): $OPENRGB_EXTRA_ARGS"
+        exit 1
+    fi
     args+=("${extra[@]}")
+fi
+
+# Watchdog: if no plugin was loaded within OPENRGB_PLUGIN_WATCHDOG seconds, a modal dialog is most
+# likely blocking OpenRGB (e.g. upstream reworded the I2C warning). Say so loudly in the log.
+watchdog="${OPENRGB_PLUGIN_WATCHDOG:-120}"
+if [[ "$watchdog" =~ ^[1-9][0-9]*$ && -n "$(find "${CONFIG_DIR}/plugins" -maxdepth 1 -name '*.so' -print -quit 2>/dev/null)" ]]; then
+    marker="$(mktemp)"
+    (
+        sleep "$watchdog"
+        log="$(find "${CONFIG_DIR}/logs" -maxdepth 1 -type f -newer "$marker" -printf '%T@ %p\n' 2>/dev/null \
+            | sort -rn | head -n 1 | cut -d' ' -f2-)"
+        rm -f "$marker"
+        if [[ -n "$log" ]] && ! grep -q 'PluginManager\] Loaded plugin' "$log"; then
+            warn "WARNING: no plugin loaded ${watchdog}s after start; a dialog may be open in the web GUI"
+        fi
+    ) &
 fi
 
 printf '[startapp] %s\n' "$(openrgb --version 2>/dev/null | head -n 1)" >&2

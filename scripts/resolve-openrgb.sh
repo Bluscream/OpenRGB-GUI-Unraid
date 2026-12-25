@@ -4,7 +4,7 @@
 # Selectors:
 #   latest            newest stable release (release_* tag, not release_candidate_*) on Codeberg
 #   beta              newest release of any kind (stable or release candidate) on Codeberg,
-#                     by publish date; equals "latest" while no newer candidate exists
+#                     by version; equals "latest" while no newer candidate exists
 #   alpha             newest master commit whose GitLab CI pipeline built the amd64 AppImage
 #   release_1.1, release_candidate_1.0rc2, 1.1, 1.0rc2
 #                     that exact Codeberg release (a bare version tries release_ first)
@@ -50,15 +50,21 @@ fetch() {
     printf '%s\n' "${response%$'\n'*}"
 }
 
-# Releases newest first, keeping only those with exactly one x86_64 AppImage.
-releases_with_appimage() {
+# Releases newest version first (not by publish date: a later 1.0.x point release must not
+# outrank 1.1), keeping only those with exactly one official trixie amd64 .deb, which is what the
+# container installs.
+releases_with_deb() {
     fetch "${CODEBERG_API}/releases?limit=50" | jq -c '
+        def vkey: (.tag_name | sub("^release_(candidate_)?"; "")) as $v
+            | [($v | [scan("[0-9]+")] | map(tonumber) | .[0:2]),
+               (if (.tag_name | startswith("release_candidate_")) then 0 else 1 end),
+               ($v | [scan("[0-9]+")] | map(tonumber) | .[2:])];
         [.[]
          | select(.draft == false)
-         | select(.tag_name | startswith("release_"))
-         | .appimages = [.assets[] | select(.name | test("^OpenRGB_.*_x86_64_.*\\.AppImage$"))]
-         | select(.appimages | length == 1)]
-        | sort_by(.published_at) | reverse'
+         | select(.tag_name | test("^release_[A-Za-z0-9._]+$"))
+         | .debs = [.assets[] | select(.name | test("^openrgb_[A-Za-z0-9._]+_amd64_trixie_[0-9a-f]+\\.deb$"))]
+         | select(.debs | length == 1)]
+        | sort_by(vkey) | reverse'
 }
 
 tag_commit() {
@@ -75,12 +81,13 @@ emit_release() {
         *) die "unsupported release tag: $tag" ;;
     esac
     commit="$(tag_commit "$tag")"
-    name="$(jq -r '.appimages[0].name' <<<"$release")"
-    url="$(jq -r '.appimages[0].browser_download_url' <<<"$release")"
-    [[ "$url" =~ ^https://codeberg\.org/OpenRGB/OpenRGB/releases/download/[^/]+/OpenRGB_[A-Za-z0-9._-]+\.AppImage$ ]] \
-        || die "unexpected upstream AppImage URL: $url"
+    name="$(jq -r '.debs[0].name' <<<"$release")"
+    url="$(jq -r '.debs[0].browser_download_url' <<<"$release")"
+    [[ "$name" =~ ^openrgb_[A-Za-z0-9._]+_amd64_trixie_[0-9a-f]+\.deb$ ]] || die "unexpected upstream .deb name: $name"
+    [[ "$url" == "https://codeberg.org/OpenRGB/OpenRGB/releases/download/${tag}/${name}" ]] \
+        || die "unexpected upstream .deb URL: $url"
     emit "$requested" "$channel" "$tag" "$commit" "$version" \
-        "$(jq -r '.published_at' <<<"$release")" "$name" "$url" appimage \
+        "$(jq -r '.published_at' <<<"$release")" "$name" "$url" deb \
         "${CODEBERG_WEB}/releases/tag/${tag}" "openrgb-package-${tag}"
 }
 
@@ -89,6 +96,10 @@ emit() {
     local name="$7" url="$8" kind="$9" source_url="${10}" package_tag="${11}"
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "could not resolve the upstream commit: $commit"
     [[ "$version" =~ ^[0-9][A-Za-z0-9._]*$ ]] || die "unsupported OpenRGB version: $version"
+    [[ -z "$tag" || "$tag" =~ ^release_[A-Za-z0-9._]+$ ]] || die "unsupported release tag: $tag"
+    [[ "$published" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+Z-]+$ ]] || die "unexpected date: $published"
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "unexpected artifact name: $name"
+    [[ "$url" =~ ^https://[A-Za-z0-9./%_-]+$ ]] || die "unexpected artifact URL: $url"
     local prerelease=true
     [ "$channel" != stable ] || prerelease=false
     printf 'OPENRGB_REQUESTED=%s\n' "$requested"
@@ -109,7 +120,7 @@ emit() {
 emit_pipeline() {
     local requested="$1" commit="$2" job="$3" committed="$4"
     local base date short
-    base="$(releases_with_appimage | jq -r '.[0].tag_name | sub("^release_(candidate_)?"; "")')"
+    base="$(releases_with_deb | jq -r '.[0].tag_name | sub("^release_(candidate_)?"; "")')"
     date="$(date --utc --date="$committed" +%Y%m%d)"
     short="${commit:0:8}"
     emit "$requested" pipeline "" "$commit" "${base}.git${date}.${short}" "$committed" \
@@ -153,8 +164,8 @@ resolve_commit() {
     local requested="$1" commit release found job committed
     commit="$(fetch "${CODEBERG_API}/git/commits/${requested}" | jq -r '.sha')" || true
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "unknown upstream commit: $requested"
-    release="$(releases_with_appimage | jq -c --arg short "${commit:0:7}" \
-        '[.[] | select(.appimages[0].name | endswith("_" + $short + ".AppImage"))] | .[0]')"
+    release="$(releases_with_deb | jq -c --arg short "${commit:0:7}" \
+        '[.[] | select(.debs[0].name | endswith("_" + $short + ".deb"))] | .[0]')"
     if [ "$release" != null ]; then
         emit_release "$release" "$requested"
         return
@@ -169,7 +180,7 @@ resolve_commit() {
 
 resolve_tag() {
     local requested="$1" releases release candidate
-    releases="$(releases_with_appimage)"
+    releases="$(releases_with_deb)"
     for candidate in "$requested" "release_${requested}" "release_candidate_${requested}"; do
         release="$(jq -c --arg tag "$candidate" '[.[] | select(.tag_name == $tag)] | .[0]' <<<"$releases")"
         if [ "$release" != null ]; then
@@ -177,7 +188,7 @@ resolve_tag() {
             return
         fi
     done
-    die "no Codeberg release with an x86_64 AppImage matches: $requested"
+    die "no Codeberg release with a trixie amd64 .deb matches: $requested"
 }
 
 main() {
@@ -187,12 +198,12 @@ main() {
         -h|--help) usage; return ;;
         ""|latest)
             local release
-            release="$(releases_with_appimage | jq -c '[.[] | select(.tag_name | startswith("release_candidate_") | not)] | .[0]')"
+            release="$(releases_with_deb | jq -c '[.[] | select(.tag_name | startswith("release_candidate_") | not)] | .[0]')"
             [ "$release" != null ] || die "no stable release was found"
             emit_release "$release" latest
             ;;
         beta)
-            emit_release "$(releases_with_appimage | jq -c '.[0]')" beta
+            emit_release "$(releases_with_deb | jq -c '.[0]')" beta
             ;;
         alpha) resolve_alpha ;;
         *)

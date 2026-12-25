@@ -14,7 +14,7 @@ on:
   # Disabled: workflows do not run under this account; uncomment if you fork this repository.
   # push:
   #   branches: [main]
-  #   paths: ["Dockerfile.gui", "startapp.sh", "init-openrgb-plugins.sh", "scripts/**"]
+  #   paths: ["Dockerfile.gui", "startapp.sh", "init-openrgb-plugins.sh", "healthcheck.sh", "checksums.txt", "scripts/**"]
   # Disabled: workflows do not run under this account; uncomment if you fork this repository.
   # pull_request:
   #   branches: [main]
@@ -32,48 +32,62 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Resolve OpenRGB version
         id: resolve
         env:
           GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          SELECTOR: ${{ inputs.openrgb_version || 'latest' }}
         run: |
-          scripts/resolve-openrgb.sh "${{ inputs.openrgb_version || 'latest' }}" | tee resolved.env
-          . ./resolved.env
+          set -euo pipefail
+          [[ "$SELECTOR" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid selector: $SELECTOR" >&2; exit 1; }
+          scripts/resolve-openrgb.sh "$SELECTOR" | tee resolved.env
+          get() { sed -n "s/^$1=//p" resolved.env | head -n 1; }
+          version="$(get OPENRGB_VERSION)" commit="$(get UPSTREAM_COMMIT)" tag="$(get UPSTREAM_TAG)"
+          [[ "$version" =~ ^[0-9][A-Za-z0-9._]*$ ]] || { echo "bad version: $version" >&2; exit 1; }
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "bad commit: $commit" >&2; exit 1; }
+          [[ -z "$tag" || "$tag" =~ ^release_[A-Za-z0-9._]+$ ]] || { echo "bad tag: $tag" >&2; exit 1; }
+          # A channel tag moves only when that channel was requested by name; an explicit
+          # version/tag/commit pushes just its immutable version tag.
+          image="${IMAGE,,}"   # registry paths must be lowercase; the owner name is not
+          tags="${image}:${version},${image}:${version}-${GITHUB_SHA::7}"
+          case "$SELECTOR" in latest|beta|alpha) tags="${tags},${image}:${SELECTOR}" ;; esac
           {
-            echo "version=${OPENRGB_VERSION}"
-            echo "commit=${UPSTREAM_COMMIT}"
-            echo "tag=${UPSTREAM_TAG}"
-            echo "pin=${UPSTREAM_TAG:-$UPSTREAM_COMMIT}"
-            echo "channel=${OPENRGB_CHANNEL}"
+            echo "version=${version}"
+            echo "commit=${commit}"
+            echo "tag=${tag}"
+            echo "pin=${tag:-$commit}"
+            echo "tags=${tags}"
+            echo "created=$(date --utc +%Y-%m-%dT%H:%M:%SZ)"
           } >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GHCR
         if: inputs.push
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build (and push)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: Dockerfile.gui
           platforms: linux/amd64
           push: ${{ inputs.push }}
-          tags: |
-            ${{ env.IMAGE }}:${{ steps.resolve.outputs.version }}
-            ${{ steps.resolve.outputs.channel == 'stable' && format('{0}:latest', env.IMAGE) || format('{0}:{1}', env.IMAGE, steps.resolve.outputs.channel) }}
+          tags: ${{ steps.resolve.outputs.tags }}
           build-args: |
             OPENRGB_VERSION=${{ steps.resolve.outputs.pin }}
+            OPENRGB_REQUESTED=${{ inputs.openrgb_version || 'latest' }}
             OPENRGB_COMMIT=${{ steps.resolve.outputs.commit }}
             OPENRGB_RESOLVED_VERSION=${{ steps.resolve.outputs.version }}
             OPENRGB_TAG=${{ steps.resolve.outputs.tag }}
+            IMAGE_REVISION=${{ github.sha }}
+            IMAGE_CREATED=${{ steps.resolve.outputs.created }}
           secrets: |
             gitlab_token=${{ secrets.GITLAB_TOKEN }}
           cache-from: type=gha

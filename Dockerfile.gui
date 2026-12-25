@@ -1,38 +1,50 @@
-# OpenRGB with a browser (noVNC) and VNC GUI plus an always-on SDK server.
+# syntax=docker/dockerfile:1
+# OpenRGB with a browser (noVNC) GUI plus an always-on SDK server.
 #
 # Build args:
 #   OPENRGB_VERSION  latest (default) | beta | alpha | release tag or bare version | commit hash
+#                    build.sh passes the exact tag/commit it resolved, so the layer cache can never
+#                    serve an older "latest"/"alpha". A plain `docker build` with a moving selector
+#                    needs --no-cache-filter fetch for the same guarantee.
+#   OPENRGB_REQUESTED the selector the user asked for (label only; build.sh fills it)
 #   OPENRGB_BUILD    auto (default) | deb | source   (see scripts/fetch-openrgb.sh)
-#   OPENRGB_COMMIT, OPENRGB_RESOLVED_VERSION, OPENRGB_TAG
-#                    label values only; build.sh fills them from a host-side resolve
+#   ALLOW_UNVERIFIED 1: accept downloads missing from checksums.txt (default: fail)
+#   ALLOW_NO_DIALOG_HASH 1: build even when the I2C dialog text is not found in the binary
 #   GITLAB_TOKEN     pass as a build secret (--secret id=gitlab_token) for alpha/commit lookups
 #
 # Debian 13 (trixie) base: its system Qt 6.8 is what OpenRGB's trixie packages and out-of-tree
-# plugins (plugin API 5, Qt 6) are built against.
+# plugins (plugin API 5, Qt 6) are built against. Base images are pinned by digest; bump both
+# tag and digest together (docker buildx imagetools inspect <image:tag>).
 
-ARG BASE_IMAGE=jlesage/baseimage-gui:debian-13-v4.15.4
+ARG BASE_IMAGE=jlesage/baseimage-gui:debian-13-v4.15.4@sha256:565e4532f0f76c1d903130250fe610acad39de5145b04fceaefca2d37f8f0be3
+ARG DEBIAN_IMAGE=debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+ARG HIDAPI_VERSION=0.15.0
 
 # ------------------------------------------------------------------------------------------------
-FROM debian:trixie-slim AS fetch
+FROM ${DEBIAN_IMAGE} AS fetch
 ARG OPENRGB_VERSION=latest
 ARG OPENRGB_BUILD=auto
-ARG HIDAPI_VERSION=0.15.0
-ENV DEBIAN_FRONTEND=noninteractive
+ARG HIDAPI_VERSION
+ARG ALLOW_UNVERIFIED=0
+ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl jq \
     && rm -rf /var/lib/apt/lists/*
-COPY --chmod=0755 scripts/resolve-openrgb.sh scripts/fetch-openrgb.sh /build/
+COPY --chmod=0755 scripts/resolve-openrgb.sh scripts/fetch-openrgb.sh /build/scripts/
+COPY checksums.txt /build/checksums.txt
 RUN --mount=type=secret,id=gitlab_token,required=false \
     if [ -s /run/secrets/gitlab_token ]; then GITLAB_TOKEN="$(cat /run/secrets/gitlab_token)"; export GITLAB_TOKEN; fi \
     && OPENRGB_VERSION="$OPENRGB_VERSION" OPENRGB_BUILD="$OPENRGB_BUILD" HIDAPI_VERSION="$HIDAPI_VERSION" \
-       /build/fetch-openrgb.sh /out
+       ALLOW_UNVERIFIED="$ALLOW_UNVERIFIED" /build/scripts/fetch-openrgb.sh /out
 
 # ------------------------------------------------------------------------------------------------
 # OpenRGB shows a modal "I2C/SMBus interfaces failed to initialize" box when it cannot open
 # /dev/i2c-* (the normal case in an unprivileged container), and loads plugins only after it is
 # closed. Hash that exact message from this build's binary so startapp.sh can mark it
 # "don't show again" (OPENRGB_HIDE_I2C_WARNING).
-FROM debian:trixie-slim AS dialoghash
+FROM ${DEBIAN_IMAGE} AS dialoghash
+ARG ALLOW_NO_DIALOG_HASH=0
+ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends g++ binutils \
     && rm -rf /var/lib/apt/lists/*
@@ -44,37 +56,52 @@ RUN set -eu; \
     msg="$(strings -n 200 /tmp/x/usr/bin/openrgb | grep -F 'I2C/SMBus interfaces failed to initialize' | grep -F 'On Linux' | head -n 1)"; \
     mkdir -p /out; \
     if [ -n "$msg" ]; then printf '%s' "$msg" | /tmp/dialog-hash > /out/i2c-dialog-hash; else : > /out/i2c-dialog-hash; fi; \
+    if ! grep -qE '^[0-9]+$' /out/i2c-dialog-hash; then \
+        echo "error: I2C dialog text not found in this OpenRGB build; plugins would wait for a click." >&2; \
+        echo "Update the grep above, or build with ALLOW_NO_DIALOG_HASH=1." >&2; \
+        [ "$ALLOW_NO_DIALOG_HASH" = 1 ] || exit 1; \
+    fi; \
     echo "I2C dialog hash: $(cat /out/i2c-dialog-hash)"
 
 # ------------------------------------------------------------------------------------------------
 FROM ${BASE_IMAGE}
 ARG OPENRGB_VERSION=latest
+ARG OPENRGB_REQUESTED=
 ARG OPENRGB_COMMIT=unknown
 ARG OPENRGB_RESOLVED_VERSION=unknown
 ARG OPENRGB_TAG=
-ARG HIDAPI_VERSION=0.15.0
+ARG IMAGE_REVISION=unknown
+ARG IMAGE_CREATED=
+ARG DEBIAN_FRONTEND=noninteractive
 
 LABEL org.opencontainers.image.title="OpenRGB GUI" \
       org.opencontainers.image.description="OpenRGB with a web (noVNC) GUI and SDK server, for Unraid" \
       org.opencontainers.image.source="https://github.com/Bluscream/OpenRGB-GUI-Unraid" \
+      org.opencontainers.image.url="https://github.com/Bluscream/OpenRGB-GUI-Unraid" \
       org.opencontainers.image.licenses="GPL-2.0" \
-      org.openrgb.requested="${OPENRGB_VERSION}" \
+      org.opencontainers.image.version="${OPENRGB_RESOLVED_VERSION}" \
+      org.opencontainers.image.revision="${IMAGE_REVISION}" \
+      org.opencontainers.image.created="${IMAGE_CREATED}" \
+      org.openrgb.requested="${OPENRGB_REQUESTED}" \
+      org.openrgb.pin="${OPENRGB_VERSION}" \
       org.openrgb.version="${OPENRGB_RESOLVED_VERSION}" \
       org.openrgb.tag="${OPENRGB_TAG}" \
       org.openrgb.commit="${OPENRGB_COMMIT}"
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    KEEP_APP_RUNNING=1 \
+ENV KEEP_APP_RUNNING=1 \
     LANG=C.UTF-8 \
+    UMASK=0077 \
+    VNC_LISTENING_PORT=-1 \
     OPENRGB_LOGLEVEL=verbose \
     OPENRGB_HIDE_I2C_WARNING=1 \
     OPENRGB_SKIP_ZONE_CHECKS=1 \
     OPENRGB_SERVER_PORT=6742 \
     OPENRGB_SERVER_HOST=0.0.0.0 \
+    OPENRGB_KEEP_LOGS=20 \
     PLUGIN_URLS= \
     OPENRGB_EXTRA_ARGS=
 
-COPY --from=fetch /out/openrgb.deb /out/build.env /tmp/openrgb/
+COPY --from=fetch /out/ /tmp/openrgb/
 COPY --from=dialoghash /out/i2c-dialog-hash /tmp/openrgb/
 COPY OpenRGB.png /tmp/openrgb/OpenRGB.png
 
@@ -82,27 +109,31 @@ COPY OpenRGB.png /tmp/openrgb/OpenRGB.png
 # Libraries plugins link to but OpenRGB itself does not: libsensors5 + libgtop-2.0-11 (Hardware
 # Sync), libasound2 (audio effects in the Rust Effects plugin), libopenal1 + libpipewire (official
 # Effects plugin), Qt SVG/OpenGL widgets/image formats (UI-heavy plugins).
+# No i2c-tools: OpenRGB talks to /dev/i2c-* itself, and the package drags in ~55 MB of Perl.
 # add-pkg is the baseimage's apt wrapper: it gives postinst scripts a usable /var/log
 # (a symlink to /config/log at runtime) and cleans the apt lists.
+# All downloads were verified in the fetch stage (checksums.txt).
 RUN set -eux; \
-    add-pkg ca-certificates curl jq i2c-tools \
+    add-pkg ca-certificates curl jq \
         libsensors5 libgtop-2.0-11 libasound2t64 libopenal1 libpipewire-0.3-0t64 libqt6svg6 libqt6opengl6 libqt6openglwidgets6 \
         libqt6network6 libqt6websockets6 libqt6core5compat6 qt6-image-formats-plugins; \
-    base="https://codeberg.org/OpenRGB/hidapi-hotplug/releases/download/hidapi-hotplug-${HIDAPI_VERSION}"; \
-    curl -fsSL -o /tmp/openrgb/hidraw0.deb "${base}/libhidapi-hotplug-hidraw0_${HIDAPI_VERSION}-1_trixie_amd64.deb"; \
-    curl -fsSL -o /tmp/openrgb/libusb0.deb "${base}/libhidapi-hotplug-libusb0_${HIDAPI_VERSION}-1_trixie_amd64.deb"; \
-    add-pkg /tmp/openrgb/hidraw0.deb /tmp/openrgb/libusb0.deb /tmp/openrgb/openrgb.deb; \
+    add-pkg /tmp/openrgb/hidapi-hidraw0.deb /tmp/openrgb/hidapi-libusb0.deb /tmp/openrgb/openrgb.deb; \
     install -D -m 0644 /tmp/openrgb/build.env /usr/share/openrgb-container/build.env; \
     install -m 0644 /tmp/openrgb/i2c-dialog-hash /usr/share/openrgb-container/i2c-dialog-hash; \
     install_app_icon.sh /tmp/openrgb/OpenRGB.png; \
+    version="$(sed -n 's/^OPENRGB_RESOLVED_VERSION=//p' /usr/share/openrgb-container/build.env)"; \
+    set-cont-env APP_NAME "OpenRGB"; \
+    set-cont-env APP_VERSION "${version:-$OPENRGB_RESOLVED_VERSION}"; \
     rm -rf /tmp/openrgb; \
     openrgb --version
 
-RUN set-cont-env APP_NAME "OpenRGB" \
-    && set-cont-env APP_VERSION "${OPENRGB_RESOLVED_VERSION}"
-
 COPY --chmod=0755 startapp.sh /startapp.sh
 COPY --chmod=0755 init-openrgb-plugins.sh /init-openrgb-plugins.sh
+COPY --chmod=0755 healthcheck.sh /healthcheck.sh
 
-# 5800 web GUI (noVNC), 5900 VNC, 6742 OpenRGB SDK server
+# Real SDK handshake + web GUI request (see healthcheck.sh). OpenRGB needs ~30 s to detect devices
+# and load plugins before the SDK server answers.
+HEALTHCHECK --interval=60s --timeout=15s --start-period=120s --retries=3 CMD ["/healthcheck.sh"]
+
+# 5800 web GUI (noVNC), 5900 VNC (only if VNC_LISTENING_PORT is not -1), 6742 OpenRGB SDK server
 EXPOSE 5800 5900 6742

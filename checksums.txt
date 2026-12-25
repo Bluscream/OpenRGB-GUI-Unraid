@@ -1,0 +1,16 @@
+# sha256 of every upstream file the image build downloads, by asset file name.
+# Upstream publishes no checksums or signatures, so the pins live here. fetch-openrgb.sh refuses an
+# asset that is not listed unless ALLOW_UNVERIFIED=1 (the hash is then logged and recorded in
+# build.env so it can be added here). Add a line for each new release you build:
+#   curl -fsSL -O <url> && sha256sum <file> >> checksums.txt
+#
+# OpenRGB (https://codeberg.org/OpenRGB/OpenRGB/releases)
+45d1ecf6a5d7b8e309ec6edd45a5759eac4eff14101ed210a87b88d121747d25  openrgb_1.1_amd64_trixie_8e16de2.deb
+51f8b4f5260207569fdeda9e1b9dd0bd2d02af2b30e068f7c79471e7f53e36f8  openrgb_1.0_amd64_trixie_81bbe18.deb
+# hidapi-hotplug 0.15.0 (https://codeberg.org/OpenRGB/hidapi-hotplug/releases)
+4c12ad429aad50b6e38ff7a04be37268a2401b76884d4067f70ed9df37ebbd2d  libhidapi-hotplug-hidraw0_0.15.0-1_trixie_amd64.deb
+ff4c563d396a80acd876454bf831af3e6578e4bd1d0b5b47990f75e6577450a6  libhidapi-hotplug-libusb0_0.15.0-1_trixie_amd64.deb
+e3c331b15deda7bf5562ea86b6a51163ea0a587a971c70bb8cf5bda2a54105cd  libhidapi-hotplug-dev_0.15.0-1_trixie_amd64.deb
+# Default Effects plugin (https://codeberg.org/OpenRGB/OpenRGBEffectsPlugin/releases); the
+# container verifies it at runtime through DEFAULT_PLUGIN_URLS' #sha256= suffix.
+fff6ce7e1a9f02795b0ec0792bddbebb43bbdb32fd47fd006e7fbb92ecb84f2f  OpenRGBEffectsPlugin_1.1_Trixie_amd64_f211d08.deb
