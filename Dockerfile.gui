@@ -70,8 +70,6 @@ ARG OPENRGB_REQUESTED=
 ARG OPENRGB_COMMIT=unknown
 ARG OPENRGB_RESOLVED_VERSION=unknown
 ARG OPENRGB_TAG=
-ARG IMAGE_REVISION=unknown
-ARG IMAGE_CREATED=
 ARG DEBIAN_FRONTEND=noninteractive
 
 LABEL org.opencontainers.image.title="OpenRGB GUI" \
@@ -80,8 +78,6 @@ LABEL org.opencontainers.image.title="OpenRGB GUI" \
       org.opencontainers.image.url="https://github.com/Bluscream/OpenRGB-GUI-Unraid" \
       org.opencontainers.image.licenses="GPL-2.0" \
       org.opencontainers.image.version="${OPENRGB_RESOLVED_VERSION}" \
-      org.opencontainers.image.revision="${IMAGE_REVISION}" \
-      org.opencontainers.image.created="${IMAGE_CREATED}" \
       org.openrgb.requested="${OPENRGB_REQUESTED}" \
       org.openrgb.pin="${OPENRGB_VERSION}" \
       org.openrgb.version="${OPENRGB_RESOLVED_VERSION}" \
@@ -133,7 +129,13 @@ COPY --chmod=0755 healthcheck.sh /healthcheck.sh
 
 # Real SDK handshake + web GUI request (see healthcheck.sh). OpenRGB needs ~30 s to detect devices
 # and load plugins before the SDK server answers.
-HEALTHCHECK --interval=60s --timeout=15s --start-period=120s --retries=3 CMD ["/healthcheck.sh"]
+HEALTHCHECK --interval=60s --start-interval=5s --timeout=15s --start-period=120s --retries=3 CMD ["/healthcheck.sh"]
+
+# Per-build labels last, so a rebuild of the same commit reuses every layer above.
+ARG IMAGE_REVISION=unknown
+ARG IMAGE_CREATED=
+LABEL org.opencontainers.image.revision="${IMAGE_REVISION}" \
+      org.opencontainers.image.created="${IMAGE_CREATED}"
 
 # 5800 web GUI (noVNC), 5900 VNC (only if VNC_LISTENING_PORT is not -1), 6742 OpenRGB SDK server
 EXPOSE 5800 5900 6742

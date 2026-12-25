@@ -1,24 +1,37 @@
 #!/usr/bin/env bash
-# Docker HEALTHCHECK: a real OpenRGB SDK handshake plus a web GUI request.
+# Docker HEALTHCHECK: OpenRGB SDK server plus web GUI.
 #
-# SDK: send a REQUEST_PROTOCOL_VERSION packet (header "ORGB", device 0, packet id 40, size 4,
-# payload = client protocol version) and expect a reply starting with "ORGB". A bare TCP connect
-# would make OpenRGB log "recv_select failed receiving magic" on every probe.
-# Web: any HTTP status from the noVNC port (401 with web authentication counts as up).
+# SDK: a real handshake, i.e. a REQUEST_PROTOCOL_VERSION packet (header "ORGB", device 0, packet
+# id 40, size 4, payload = client protocol version) answered with a reply starting with "ORGB".
+# OpenRGB logs "recv_select failed receiving magic" whenever any client disconnects, so the
+# handshake runs on the first check and then every HEALTHCHECK_SDK_EVERY-th check (default 10);
+# the checks in between only confirm the port is in LISTEN state (no connection, no log line).
+# Web: any HTTP status from the noVNC port (a redirect to the login page counts as up).
 set -uo pipefail
 
 port="${OPENRGB_SERVER_PORT:-6742}"
 web="${WEB_LISTENING_PORT:-5800}"
+every="${HEALTHCHECK_SDK_EVERY:-10}"
+[[ "$every" =~ ^[1-9][0-9]*$ ]] || every=10
+state=/tmp/.healthcheck-count
 host=127.0.0.1
 [[ "${OPENRGB_SERVER_HOST:-0.0.0.0}" =~ ^(0\.0\.0\.0|::|127\.0\.0\.1)$ ]] || host="$OPENRGB_SERVER_HOST"
 
-sdk_ok() {
+sdk_handshake() {
     local reply
     exec 3<>"/dev/tcp/${host}/${port}" || return 1
     printf 'ORGB\x00\x00\x00\x00\x28\x00\x00\x00\x04\x00\x00\x00\x04\x00\x00\x00' >&3
     reply="$(timeout 5 head -c 4 <&3 2>/dev/null)"
     exec 3>&-
     [[ "$reply" == ORGB ]]
+}
+
+# LISTEN (state 0A) on the SDK port in /proc/net/tcp or tcp6
+sdk_listening() {
+    local hex
+    printf -v hex '%04X' "$port"
+    awk -v p=":${hex}" '$2 ~ p"$" && $4 == "0A" { found = 1 } END { exit !found }' \
+        /proc/net/tcp /proc/net/tcp6 2>/dev/null
 }
 
 web_ok() {
@@ -29,6 +42,20 @@ web_ok() {
     [[ "$code" =~ ^[1-5][0-9][0-9]$ ]]
 }
 
-sdk_ok || { echo "OpenRGB SDK server on ${host}:${port} did not answer the handshake"; exit 1; }
-web_ok || { echo "web GUI on port ${web} did not answer"; exit 1; }
-echo ok
+count="$(cat "$state" 2>/dev/null || echo 0)"
+[[ "$count" =~ ^[0-9]+$ ]] || count=0
+fail() {
+    echo 0 >"$state" 2>/dev/null # the next check after a failure does the full handshake
+    echo "$*"
+    exit 1
+}
+if ((count % every == 0)); then
+    sdk_handshake || fail "OpenRGB SDK server on ${host}:${port} did not answer the handshake"
+    what="SDK handshake"
+else
+    sdk_listening || fail "OpenRGB SDK server is not listening on port ${port}"
+    what="SDK listening"
+fi
+web_ok || fail "web GUI on port ${web} did not answer"
+echo "$((count + 1))" >"$state" 2>/dev/null
+echo "ok (${what})"
