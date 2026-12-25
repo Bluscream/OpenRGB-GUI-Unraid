@@ -130,6 +130,7 @@ ENV KEEP_APP_RUNNING=1 \
 # No i2c-tools: OpenRGB talks to /dev/i2c-* itself, and the package drags in ~55 MB of Perl.
 # add-pkg is the baseimage's apt wrapper: it gives postinst scripts a usable /var/log
 # (a symlink to /config/log at runtime) and cleans the apt lists.
+# jq stays: Unraid's Tailscale hook needs it and, with Tailscale baked in, skips installing it.
 # All downloads were verified in the fetch stage (checksums.txt). They are bind-mounted rather
 # than copied, so the .debs never end up in an image layer.
 RUN --mount=type=bind,from=fetch,source=/out,target=/tmp/openrgb \

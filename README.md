@@ -39,7 +39,7 @@ in this fork:
 | Variable | Default | Meaning |
 | :--- | :--- | :--- |
 | `OPENRGB_SERVER_PORT` | `6742` | SDK server port inside the container (map the same container port) |
-| `OPENRGB_SERVER_HOST` | `auto-bridge` | SDK server bind address. `auto-bridge`: the container's Docker network address (published port works, `127.0.0.1` and so the Tailscale hook's node do not); `0.0.0.0`: all addresses; `127.0.0.1`: only inside the container |
+| `OPENRGB_SERVER_HOST` | `auto-bridge` | SDK server bind address. `auto-bridge`: the container's Docker network address (published port works, `127.0.0.1` and so the Tailscale hook's node do not), resolved on every start; meant for one bridge network. With `--network host`/`none` it finds no address and OpenRGB won't start: set `0.0.0.0` there. With several networks it takes the first address; set the right one explicitly. `0.0.0.0`: all addresses; `127.0.0.1`: only inside the container |
 | `PLUGIN_URLS` | *(empty)* | Pipe-delimited https `.so`/`.deb` URLs, each optionally pinned with `#sha256=<hex>`. Empty: the official Effects plugin for the image's OpenRGB version. `none`: no downloads. |
 | `OPENRGB_INITIAL_PROFILE` | | Profile to load at start |
 | `OPENRGB_LOGLEVEL` | `verbose` | OpenRGB log level shown in the container log (`verbose` lists each plugin load) |
@@ -81,7 +81,10 @@ port plus a request to the web GUI. Run with `--restart=unless-stopped`.
   `OPENRGB_SERVER_HOST=127.0.0.1` and drop the port mapping when only plugins use it. The default
   `auto-bridge` keeps it off the container's own Tailscale node (see Tailscale).
 - **Secrets and plugins**: `WEB_AUTHENTICATION_PASSWORD` and `VNC_PASSWORD` are removed from
-  OpenRGB's environment before it starts, so plugins do not inherit them.
+  OpenRGB's environment before it starts, so plugins do not inherit them. They are not hidden
+  from plugin code, though: the base image's other services (web auth, Xvnc, window manager) run
+  as the same user and keep both in their environment, readable via `/proc`. Only install plugins
+  you trust.
 
 ## Plugins
 
@@ -274,6 +277,11 @@ What the image does for the hook:
 
 - **Tailscale is baked in** (pinned version, checksum in `checksums.txt`), so the hook skips its
   `apt-get` and its unverified download of the newest release on every container creation.
+  The flip side: Tailscale updates only with a new image. For a Tailscale security fix, bump the
+  version and its checksum line in `checksums.txt`, then `./build.sh latest --push` and repin.
+  Because the binaries exist, the hook also skips its own package installs (`jq`, `iptables`,
+  troubleshooting tools); `jq` is in the image because the hook needs it. Only userspace
+  networking is tested; exit-node mode would also need `iptables` and `NET_ADMIN`.
 - **Control socket outside `/run`**: the base image's `/init` empties `/run`, which used to delete
   tailscaled's socket. `/usr/bin/tailscale(d)` are wrappers using
   `/var/lib/tailscale-run/tailscaled.sock` (root-only), so `docker exec OpenRGB tailscale status`

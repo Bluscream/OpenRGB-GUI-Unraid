@@ -16,6 +16,9 @@
 # Needs bash, curl, jq, git and docker (buildx). GITLAB_TOKEN, if set, is passed as a build secret.
 # The build fails if the host-side resolve fails (a moving selector built unpinned could be served
 # from a stale layer cache); set ALLOW_UNRESOLVED=1 to build unpinned with --no-cache-filter fetch.
+# Known limits of the push tag guard (both fail safe, i.e. refuse to push): a first push to a
+# repository that doesn't exist yet on Docker Hub reads as a lookup failure (create it first), and
+# with Docker's containerd image store the retry-skip can't match image ids and reports a conflict.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
