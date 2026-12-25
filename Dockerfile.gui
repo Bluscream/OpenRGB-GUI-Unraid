@@ -1,94 +1,108 @@
-FROM jlesage/baseimage-gui:debian-12-v4.9.0 AS gui
-
-# ------------------------------------------------------------------------------
-# BUILD ARGUMENTS & VERSION SELECTION
-# 
-# Handles Version Input Formats:
-# Accepts raw versions (e.g., '1.0' or '1.0rc3.1') OR full tags (e.g., 
-# 'release_1.0' or 'release_candidate_1.0rc3.1').
+# OpenRGB with a browser (noVNC) and VNC GUI plus an always-on SDK server.
 #
-# Codeberg API Query & Asset Matching:
-# Queries Codeberg API dynamically for $TAG_NAME to discover and download 
-# the exact Debian 12 (bookworm) amd64 .deb asset URL.
-# ------------------------------------------------------------------------------
-ARG OPENRGB_VERSION=release_1.0
+# Build args:
+#   OPENRGB_VERSION  latest (default) | beta | alpha | release tag or bare version | commit hash
+#   OPENRGB_BUILD    auto (default) | deb | source   (see scripts/fetch-openrgb.sh)
+#   OPENRGB_COMMIT, OPENRGB_RESOLVED_VERSION, OPENRGB_TAG
+#                    label values only; build.sh fills them from a host-side resolve
+#   GITLAB_TOKEN     pass as a build secret (--secret id=gitlab_token) for alpha/commit lookups
+#
+# Debian 13 (trixie) base: its system Qt 6.8 is what OpenRGB's trixie packages and out-of-tree
+# plugins (plugin API 5, Qt 6) are built against.
+
+ARG BASE_IMAGE=jlesage/baseimage-gui:debian-13-v4.15.4
+
+# ------------------------------------------------------------------------------------------------
+FROM debian:trixie-slim AS fetch
+ARG OPENRGB_VERSION=latest
+ARG OPENRGB_BUILD=auto
+ARG HIDAPI_VERSION=0.15.0
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl jq \
+    && rm -rf /var/lib/apt/lists/*
+COPY --chmod=0755 scripts/resolve-openrgb.sh scripts/fetch-openrgb.sh /build/
+RUN --mount=type=secret,id=gitlab_token,required=false \
+    if [ -s /run/secrets/gitlab_token ]; then GITLAB_TOKEN="$(cat /run/secrets/gitlab_token)"; export GITLAB_TOKEN; fi \
+    && OPENRGB_VERSION="$OPENRGB_VERSION" OPENRGB_BUILD="$OPENRGB_BUILD" HIDAPI_VERSION="$HIDAPI_VERSION" \
+       /build/fetch-openrgb.sh /out
+
+# ------------------------------------------------------------------------------------------------
+# OpenRGB shows a modal "I2C/SMBus interfaces failed to initialize" box when it cannot open
+# /dev/i2c-* (the normal case in an unprivileged container), and loads plugins only after it is
+# closed. Hash that exact message from this build's binary so startapp.sh can mark it
+# "don't show again" (OPENRGB_HIDE_I2C_WARNING).
+FROM debian:trixie-slim AS dialoghash
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends g++ binutils \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=fetch /out/openrgb.deb /tmp/openrgb.deb
+COPY scripts/dialog-hash.cpp /tmp/dialog-hash.cpp
+RUN set -eu; \
+    g++ -O2 -o /tmp/dialog-hash /tmp/dialog-hash.cpp; \
+    dpkg-deb -x /tmp/openrgb.deb /tmp/x; \
+    msg="$(strings -n 200 /tmp/x/usr/bin/openrgb | grep -F 'I2C/SMBus interfaces failed to initialize' | grep -F 'On Linux' | head -n 1)"; \
+    mkdir -p /out; \
+    if [ -n "$msg" ]; then printf '%s' "$msg" | /tmp/dialog-hash > /out/i2c-dialog-hash; else : > /out/i2c-dialog-hash; fi; \
+    echo "I2C dialog hash: $(cat /out/i2c-dialog-hash)"
+
+# ------------------------------------------------------------------------------------------------
+FROM ${BASE_IMAGE}
+ARG OPENRGB_VERSION=latest
+ARG OPENRGB_COMMIT=unknown
+ARG OPENRGB_RESOLVED_VERSION=unknown
+ARG OPENRGB_TAG=
 ARG HIDAPI_VERSION=0.15.0
 
-# Prevent debconf interactive prompts during package installation
+LABEL org.opencontainers.image.title="OpenRGB GUI" \
+      org.opencontainers.image.description="OpenRGB with a web (noVNC) GUI and SDK server, for Unraid" \
+      org.opencontainers.image.source="https://github.com/Bluscream/OpenRGB-GUI-Unraid" \
+      org.opencontainers.image.licenses="GPL-2.0" \
+      org.openrgb.requested="${OPENRGB_VERSION}" \
+      org.openrgb.version="${OPENRGB_RESOLVED_VERSION}" \
+      org.openrgb.tag="${OPENRGB_TAG}" \
+      org.openrgb.commit="${OPENRGB_COMMIT}"
+
 ENV DEBIAN_FRONTEND=noninteractive \
-    APP_NAME="OpenRGB" \
-    APP_VERSION=$OPENRGB_VERSION \
     KEEP_APP_RUNNING=1 \
-    OPENRGB_SERVER_PORT=6742
+    LANG=C.UTF-8 \
+    OPENRGB_LOGLEVEL=verbose \
+    OPENRGB_HIDE_I2C_WARNING=1 \
+    OPENRGB_SKIP_ZONE_CHECKS=1 \
+    OPENRGB_SERVER_PORT=6742 \
+    OPENRGB_SERVER_HOST=0.0.0.0 \
+    PLUGIN_URLS= \
+    OPENRGB_EXTRA_ARGS=
 
-WORKDIR /usr/app
+COPY --from=fetch /out/openrgb.deb /out/build.env /tmp/openrgb/
+COPY --from=dialoghash /out/i2c-dialog-hash /tmp/openrgb/
+COPY OpenRGB.png /tmp/openrgb/OpenRGB.png
 
-RUN \
-    # 1. Install minimal network dependencies required for API lookup
-    apt-get update && \
-    apt-get install -y --no-install-recommends curl ca-certificates && \
-    \
-    # 2. EARLY FAIL FAST CHECK: Sanitize version input and resolve URL BEFORE main dependencies
-    RAW_VERSION=$(echo "$OPENRGB_VERSION" | sed -E 's/^release(_candidate)?_//') && \
-    TAG_NAME=$(if echo "$RAW_VERSION" | grep -qi "rc"; then echo "release_candidate_${RAW_VERSION}"; else echo "release_${RAW_VERSION}"; fi) && \
-    OPENRGB_DEB_URL=$(curl -s "https://codeberg.org/api/v1/repos/OpenRGB/OpenRGB/releases/tags/${TAG_NAME}" | grep -o 'https://[^"]*amd64_bookworm[^"]*\.deb' | head -n 1) && \
-    \
-    # Output resolved release asset info to build logs
-    echo "=========================================================================" && \
-    echo "[INFO] Resolved Release Tag : '${TAG_NAME}'" && \
-    echo "[INFO] Found OpenRGB DEB URL: '${OPENRGB_DEB_URL}'" && \
-    echo "=========================================================================" && \
-    \
-    if [ -z "$OPENRGB_DEB_URL" ]; then \
-        echo "ERROR: Could not locate OpenRGB .deb asset for tag: '${TAG_NAME}'" && \
-        echo "Please verify that OPENRGB_VERSION=${OPENRGB_VERSION} exists on Codeberg." && \
-        echo "=========================================================================" && \
-        exit 1; \
-    fi && \
-    \
-    # 3. Install full application runtime dependencies (Qt6 Core/GUI/Widgets/DBus/OpenGL/Core5Compat/Network/Xml/PrintSupport)
-    apt-get install -y --no-install-recommends \
-        i2c-tools \
-        libusb-1.0-0 \
-        libqt6widgets6 \
-        libqt6gui6 \
-        libqt6core6 \
-        libqt6dbus6 \
-        libqt6opengl6 \
-        libqt6core5compat6 \
-        libqt6network6 \
-        libqt6xml6 \
-        libqt6printsupport6 \
-        libmbedcrypto7 \
-        libmbedtls14 \
-        libmbedx509-1 \
-        libopenal1 \
-        libpipewire-0.3-0 \
-        libspa-0.2-modules \
-        libpulse0 \
-        libcanberra0 \
-        bash && \
-    \
-    # 4. Generate and install favicons for the jlesage GUI interface
-    APP_ICON_URL="https://gitlab.com/uploads/-/system/project/avatar/10582521/OpenRGB.png" && \
-    install_app_icon.sh "$APP_ICON_URL" && \
-    \
-    # 5. Fetch required HIDAPI hotplug dependencies matching exact asset naming scheme
-    curl -fsSL -o /tmp/libhidapi-hidraw0.deb "https://codeberg.org/OpenRGB/hidapi-hotplug/releases/download/hidapi-hotplug-${HIDAPI_VERSION}/libhidapi-hotplug-hidraw0_${HIDAPI_VERSION}-1_bookworm_amd64.deb" && \
-    curl -fsSL -o /tmp/libhidapi-libusb0.deb "https://codeberg.org/OpenRGB/hidapi-hotplug/releases/download/hidapi-hotplug-${HIDAPI_VERSION}/libhidapi-hotplug-libusb0_${HIDAPI_VERSION}-1_bookworm_amd64.deb" && \
-    \
-    # 6. Download the validated OpenRGB package URL
-    curl -fsSL -o /tmp/openrgb.deb "$OPENRGB_DEB_URL" && \
-    \
-    # 7. Install downloaded .deb packages
-    apt-get install -y --no-install-recommends /tmp/libhidapi-hidraw0.deb /tmp/libhidapi-libusb0.deb /tmp/openrgb.deb && \
-    \
-    # 8. Cleanup temporary installer files and APT lists
-    rm -rf /tmp/*.deb /var/lib/apt/lists/*
+# Runtime: the OpenRGB package pulls its Qt 6 and libusb dependencies through apt.
+# Libraries plugins link to but OpenRGB itself does not: libsensors5 + libgtop-2.0-11 (Hardware
+# Sync), libasound2 (audio effects in the Rust Effects plugin), libopenal1 + libpipewire (official
+# Effects plugin), Qt SVG/OpenGL widgets/image formats (UI-heavy plugins).
+# add-pkg is the baseimage's apt wrapper: it gives postinst scripts a usable /var/log
+# (a symlink to /config/log at runtime) and cleans the apt lists.
+RUN set -eux; \
+    add-pkg ca-certificates curl jq i2c-tools \
+        libsensors5 libgtop-2.0-11 libasound2t64 libopenal1 libpipewire-0.3-0t64 libqt6svg6 libqt6opengl6 libqt6openglwidgets6 \
+        libqt6network6 libqt6websockets6 libqt6core5compat6 qt6-image-formats-plugins; \
+    base="https://codeberg.org/OpenRGB/hidapi-hotplug/releases/download/hidapi-hotplug-${HIDAPI_VERSION}"; \
+    curl -fsSL -o /tmp/openrgb/hidraw0.deb "${base}/libhidapi-hotplug-hidraw0_${HIDAPI_VERSION}-1_trixie_amd64.deb"; \
+    curl -fsSL -o /tmp/openrgb/libusb0.deb "${base}/libhidapi-hotplug-libusb0_${HIDAPI_VERSION}-1_trixie_amd64.deb"; \
+    add-pkg /tmp/openrgb/hidraw0.deb /tmp/openrgb/libusb0.deb /tmp/openrgb/openrgb.deb; \
+    install -D -m 0644 /tmp/openrgb/build.env /usr/share/openrgb-container/build.env; \
+    install -m 0644 /tmp/openrgb/i2c-dialog-hash /usr/share/openrgb-container/i2c-dialog-hash; \
+    install_app_icon.sh /tmp/openrgb/OpenRGB.png; \
+    rm -rf /tmp/openrgb; \
+    openrgb --version
 
-# Copy startup and helper scripts into the image
+RUN set-cont-env APP_NAME "OpenRGB" \
+    && set-cont-env APP_VERSION "${OPENRGB_RESOLVED_VERSION}"
+
 COPY --chmod=0755 startapp.sh /startapp.sh
 COPY --chmod=0755 init-openrgb-plugins.sh /init-openrgb-plugins.sh
 
-# Expose port for OpenRGB SDK Server
-EXPOSE 6742
+# 5800 web GUI (noVNC), 5900 VNC, 6742 OpenRGB SDK server
+EXPOSE 5800 5900 6742

@@ -1,156 +1,80 @@
-name: Build Docker Images
+name: Build Docker image
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main ]
-    paths:
-      - 'Dockerfile.server'
-      - 'Dockerfile.gui'
-      - 'startapp.sh'
-  pull_request:
-    branches: [ main ]
-    paths:
-      - 'Dockerfile.server'
-      - 'Dockerfile.gui'
-      - 'startapp.sh'
+    inputs:
+      openrgb_version:
+        description: "OpenRGB version: latest, beta, alpha, a release tag (release_1.1, 1.1, 1.0rc2) or a commit hash"
+        required: true
+        default: latest
+      push:
+        description: "Push the image to GHCR"
+        type: boolean
+        default: false
+  # Disabled: workflows do not run under this account; uncomment if you fork this repository.
+  # push:
+  #   branches: [main]
+  #   paths: ["Dockerfile.gui", "startapp.sh", "init-openrgb-plugins.sh", "scripts/**"]
+  # Disabled: workflows do not run under this account; uncomment if you fork this repository.
+  # pull_request:
+  #   branches: [main]
+  # Disabled: workflows do not run under this account; uncomment if you fork this repository.
+  # schedule:
+  #   - cron: "0 4 * * 1"
 
 env:
-  DH_REGISTRY: docker.io
-  GHCR_REGISTRY: ghcr.io
-  NAMESPACE: swensorm
-  OPENRGB_VERSION: release_0.9
-  OPENRGB_SEMVER: 0.9
-  DEBIAN_BASE_VERSION: 12.11
-  GUI_BASE_VERSION: v4.9.0
+  IMAGE: ghcr.io/${{ github.repository_owner }}/openrgb-gui-unraid
 
 jobs:
-  changes:
+  build:
     runs-on: ubuntu-latest
-    outputs:
-      server: ${{ steps.changes.outputs.server }}
-      gui: ${{ steps.changes.outputs.gui }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Check for changes
-        uses: dorny/paths-filter@v3
-        id: changes
-        with:
-          filters: |
-            server:
-              - 'Dockerfile.server'
-            gui:
-              - 'Dockerfile.gui'
-              - 'startapp.sh'
-
-  build-server:
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.server == 'true'
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Resolve OpenRGB version
+        id: resolve
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        run: |
+          scripts/resolve-openrgb.sh "${{ inputs.openrgb_version || 'latest' }}" | tee resolved.env
+          . ./resolved.env
+          {
+            echo "version=${OPENRGB_VERSION}"
+            echo "commit=${UPSTREAM_COMMIT}"
+            echo "tag=${UPSTREAM_TAG}"
+            echo "pin=${UPSTREAM_TAG:-$UPSTREAM_COMMIT}"
+            echo "channel=${OPENRGB_CHANNEL}"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Log in to Docker Hub
-        if: github.event_name != 'pull_request'
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: inputs.push
         uses: docker/login-action@v3
         with:
-          registry: ${{ env.DH_REGISTRY }}
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.GHCR_REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract metadata for server image
-        id: meta-server
-        uses: docker/metadata-action@v5
-        with:
-          images: |
-            ${{ env.DH_REGISTRY }}/${{ env.NAMESPACE }}/openrgb
-            ${{ env.GHCR_REGISTRY }}/${{ github.repository }}
-          tags: |
-            type=raw,value=openrgb-${{ env.OPENRGB_SEMVER }}-server,enable={{is_default_branch}}
-            type=raw,value=openrgb-${{ env.OPENRGB_SEMVER }}-server-${{ env.DEBIAN_BASE_VERSION }},enable={{is_default_branch}}
-
-      - name: Build and push server image
-        uses: docker/build-push-action@v5
+      - name: Build (and push)
+        uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./Dockerfile.server
+          file: Dockerfile.gui
           platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta-server.outputs.tags }}
-          labels: ${{ steps.meta-server.outputs.labels }}
-          build-args: |
-            OPENRGB_VERSION=${{ env.OPENRGB_VERSION }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  build-gui:
-    runs-on: ubuntu-latest
-    needs: [changes, build-server]
-    if: needs.changes.outputs.gui == 'true' && (success() || failure())
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to Docker Hub
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.DH_REGISTRY }}
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.GHCR_REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract metadata for GUI image
-        id: meta-gui
-        uses: docker/metadata-action@v5
-        with:
-          images: |
-            ${{ env.DH_REGISTRY }}/${{ env.NAMESPACE }}/openrgb
-            ${{ env.GHCR_REGISTRY }}/${{ github.repository }}
+          push: ${{ inputs.push }}
           tags: |
-            type=raw,value=openrgb-${{ env.OPENRGB_SEMVER }}-gui,enable={{is_default_branch}}
-            type=raw,value=openrgb-${{ env.OPENRGB_SEMVER }}-gui-${{ env.GUI_BASE_VERSION }},enable={{is_default_branch}}
-
-      - name: Build and push GUI image
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: ./Dockerfile.gui
-          platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta-gui.outputs.tags }}
-          labels: ${{ steps.meta-gui.outputs.labels }}
+            ${{ env.IMAGE }}:${{ steps.resolve.outputs.version }}
+            ${{ steps.resolve.outputs.channel == 'stable' && format('{0}:latest', env.IMAGE) || format('{0}:{1}', env.IMAGE, steps.resolve.outputs.channel) }}
           build-args: |
-            OPENRGB_VERSION=${{ env.OPENRGB_VERSION }}
+            OPENRGB_VERSION=${{ steps.resolve.outputs.pin }}
+            OPENRGB_COMMIT=${{ steps.resolve.outputs.commit }}
+            OPENRGB_RESOLVED_VERSION=${{ steps.resolve.outputs.version }}
+            OPENRGB_TAG=${{ steps.resolve.outputs.tag }}
+          secrets: |
+            gitlab_token=${{ secrets.GITLAB_TOKEN }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

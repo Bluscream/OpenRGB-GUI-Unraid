@@ -1,108 +1,141 @@
-# 📦 CajunCoding/OpenRGB-GUI-Unraid
+# OpenRGB GUI for Unraid
 
-A containerized build of OpenRGB with GUI and server mode support, optimized for Unraid. Includes automatic plugin initialization and support for AMD/Intel RGB devices via kernel modules.
+[OpenRGB](https://openrgb.org/) 1.x in a container: the OpenRGB GUI in your browser (noVNC),
+an optional VNC port, and an always-on OpenRGB SDK server so other OpenRGB instances, Home
+Assistant, scripts and SDK clients can reach it.
 
-🍴 Forked from the great starting point and tailored for Unraid!
+Fork of [cajuncoding/OpenRGB-GUI-Unraid](https://github.com/cajuncoding/OpenRGB-GUI-Unraid)
+(itself based on [swensorm/openrgb-docker](https://github.com/swensorm/openrgb-docker)). Changes
+in this fork:
 
-### Give Star 🌟
-**If you like this project and/or use it the please give it a Star 🌟 (c'mon it's free, and it'll help others find the project)!**
+- OpenRGB 1.x, selectable at build time: `latest`, `beta`, `alpha`, an exact tag or a commit.
+- Debian 13 (trixie) base with Qt 6.8, matching OpenRGB's trixie packages and plugin API 5
+  plugins built for trixie.
+- Unprivileged by default (`nobody:users`); device passthrough is opt-in.
+- Plugins from URLs (`.so` or `.deb`) and from a drop-in folder, with the libraries common
+  plugins need (Hardware Sync, Effects, audio).
+- Container-friendly startup: OpenRGB's blocking "I2C interfaces failed" and "resize zones"
+  dialogs are pre-dismissed so plugins load without anyone opening the GUI.
 
-### [Buy me a Coffee ☕](https://www.buymeacoffee.com/cajuncoding)
-*I'm happy to share with the community, but if you find this useful (e.g for professional use), and are so inclinded,
-then I do love-me-some-coffee!*
+## Ports and settings
 
-<a href="https://www.buymeacoffee.com/cajuncoding" target="_blank">
-<img src="https://cdn.buymeacoffee.com/buttons/default-orange.png" alt="Buy Me A Coffee" height="41" width="174">
-</a>
+| Port | Purpose |
+| :--- | :--- |
+| 5800 | Web GUI (noVNC): `http://SERVER:5800/` |
+| 5900 | VNC (optional) |
+| 6742 | OpenRGB SDK server |
 
-## ⛔ WARNINGS
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `OPENRGB_SERVER_PORT` | `6742` | SDK server port inside the container (map the same container port) |
+| `OPENRGB_SERVER_HOST` | `0.0.0.0` | SDK server bind address |
+| `PLUGIN_URLS` | *(empty)* | Pipe-delimited `.so`/`.deb` URLs, downloaded once. Empty: the official Effects plugin for the image's OpenRGB version. `none`: no downloads. |
+| `OPENRGB_INITIAL_PROFILE` | | Profile to load at start |
+| `OPENRGB_LOGLEVEL` | `verbose` | OpenRGB log level shown in the container log (`verbose` lists each plugin load) |
+| `OPENRGB_EXTRA_ARGS` | | Extra `openrgb` arguments |
+| `OPENRGB_NOAUTOCONNECT` | `1` | Pass `--noautoconnect` (don't connect to other local OpenRGB servers) |
+| `OPENRGB_HIDE_I2C_WARNING` | `1` | Pre-dismiss the I2C warning dialog |
+| `OPENRGB_SKIP_ZONE_CHECKS` | `1` | Skip the modal "unconfigured zones" dialog after detection |
+| `VNC_PASSWORD` | | Password for the web GUI and VNC |
+| `WEB_LISTENING_PORT` / `VNC_LISTENING_PORT` | `5800` / `5900` | GUI ports inside the container |
+| `USER_ID` / `GROUP_ID` / `SUP_GROUP_IDS` | `99` / `100` / | User, group and extra groups OpenRGB runs as |
 
-Please see the [Warnings](https://gitlab.com/CalcProgrammer1/OpenRGB#warning), [Supported Devices](https://openrgb.org/devices.html), [SMBus Access](https://gitlab.com/CalcProgrammer1/OpenRGB/-/blob/master/Documentation/SMBusAccess.md), and other troubleshooting help on the offical OpenRGB project [website](https://openrgb.org/) and [GitLab](https://gitlab.com/CalcProgrammer1/OpenRGB) page.
+Every other [jlesage/baseimage-gui](https://github.com/jlesage/docker-baseimage-gui) variable
+(`DISPLAY_WIDTH`, `DARK_MODE`, …) works too.
 
-Running any container with Privleged Mode On AND User/Group set to root (0) is the same as running the container bare metal on the host and gives it full access to your system. Take note and act accordingly!
+`/config` holds everything: settings and profiles in `/config/xdg/config/OpenRGB/`, plugins in
+`/config/xdg/config/OpenRGB/plugins/`, and the drop-in folder `/config/plugins/`.
 
-## Docker Hub & Unraid Docker Template
-Docker containers are published to Docker Hub at [https://hub.docker.com/repository/docker/cajuncoding/openrgb-gui-unraid/general](https://hub.docker.com/repository/docker/cajuncoding/openrgb-gui-unraid/general)
+## Plugins
 
-The Unraid Docker templates are published and loaded by Unraid from: [https://github.com/cajuncoding/Unraid-Templates](https://github.com/cajuncoding/Unraid-Templates)
+Two ways, both checked on every start:
 
-## 🚀 Features
-- Includes Web VNC GUI
-- OpenRGB Plugins bootstrap (via `init-openrgb-plugins.sh`) with logging
-- Tailored for Unraid
-- Running the updated OpenRGB release 0.9 and associated plugin module
+1. **`PLUGIN_URLS`**: `https://…/A.so|https://…/B_Trixie_amd64.deb`. A `.deb`'s plugin `.so` is
+   extracted. A file already present is not downloaded again; delete it from the plugin folder
+   to update.
+2. **Drop-in folder**: copy `.so` files to `/config/plugins/` (Unraid:
+   `/mnt/user/appdata/openrgb/plugins/`). Newer files replace the installed copy.
 
-## 🔌 Plugin Initialization
-On container startup, the script `/init-openrgb-plugins.sh` runs automatically to ensure plugins are present. It supports multiple plugin URLs via a pipe-delimited environment variable that can be specified int he Unraid template; defaulting to the current *OpenRGB Effects plugin* module for this release: https://openrgb.org/plugin_effects.html
+Plugins must target OpenRGB 1.x (plugin API 5, Qt 6). Linux builds made on or for Debian trixie
+(Qt 6.8) load; Qt 5 builds (OpenRGB 0.9 era) are skipped with a warning in the log. Check what
+loaded with `docker logs OpenRGB | grep PluginManager`.
 
-#### Template Variable:
+## Device access
 
-`PLUGIN_URLS`="https://codeberg.org/OpenRGB/OpenRGBEffectsPlugin/releases/download/release_0.9/OpenRGBEffectsPlugin_0.9_Bookworm_64_f1411e1.so"
+The container needs no devices for the GUI and SDK server; it then shows only network devices
+(e.g. ESPHome, other SDK servers, plugin devices). For local hardware:
 
-If omitted, it defaults to the *OpenRGB Effects Plugin*. For multiple other custom plugins you may use a pipe delimited list of urls.
+- **SMBus (RAM, motherboard, some GPUs)**: on Unraid add to `/boot/config/go`:
 
-#### 🪵Log Output Example:
+  ```sh
+  modprobe i2c-dev
+  modprobe i2c-piix4   # AMD; Intel: modprobe i2c-i801
+  ```
 
-2025-10-23 00:52:01 [init-openrgb-plugins] ✅ Installed plugin: OpenRGBEffectsPlugin_0.9_Bookworm_64_f1411e1.so
-2025-10-23 00:52:02 [init-openrgb-plugins] ⏩ Skipped (already present): MyOtherPlugin.so
-2025-10-23 00:52:02 [init-openrgb-plugins] Summary: 1 installed, 1 skipped, 0 failed.
+  then pass each bus: `--device /dev/i2c-0 --device /dev/i2c-1 …` (`ls /dev/i2c-*`).
+- **USB / HID controllers**: `--device /dev/bus/usb` and `--device /dev/hidraw0 …`
+  (`ls /dev/hidraw*`).
+- These nodes are usually `root:root 0600`. Either run as `USER_ID=0`/`GROUP_ID=0`, or give the
+  nodes a group (udev rule on the host) and add it via `SUP_GROUP_IDS`. `--privileged` is a last
+  resort, not a requirement.
 
-## 🛠 Unraid Setup for RGB Device Access
-To enable RGB control for AMD and Intel motherboards, you may need to load kernel modules manually.
+See OpenRGB's [SMBus notes](https://openrgb.org/) and [supported devices](https://openrgb.org/devices.html).
 
-Add these to `/boot/config/go`:
+## Choosing the OpenRGB version
 
-###### ✅ AMD (e.g. ASUS, MSI boards)
+`OPENRGB_VERSION` (build arg) is resolved by [`scripts/resolve-openrgb.sh`](scripts/resolve-openrgb.sh),
+shared with [Bluscream/unraid-openrgb](https://github.com/Bluscream/unraid-openrgb):
+
+| Selector | Resolves to | Installed from |
+| :--- | :--- | :--- |
+| `latest` (default) | newest stable `release_*` tag on Codeberg | official trixie `.deb` |
+| `beta` | newest release incl. `release_candidate_*` (equals `latest` when none is newer) | official trixie `.deb` |
+| `alpha` | newest `master` commit with a GitLab CI build (Codeberg `master` head if GitLab is unreachable) | built from source at that commit |
+| `release_1.1`, `1.1`, `1.0rc2` | that release | official trixie `.deb` |
+| commit hash (7–40 hex) | the release built from it, else that commit | `.deb` or source build |
+
+`OPENRGB_BUILD=auto|deb|source` forces the method. Upstream marks candidates only by tag name.
+GitLab rate-limits anonymous API calls; pass a `read_api` token as `GITLAB_TOKEN` (build secret
+`gitlab_token`) if `alpha`/commit lookups fail.
+
+The image records what it got: labels `org.openrgb.version`, `org.openrgb.tag`,
+`org.openrgb.commit`, `org.openrgb.requested`, and `/usr/share/openrgb-container/build.env`
+inside the image.
+
+## Build
+
+```sh
+./build.sh                       # latest -> openrgb-gui-unraid:1.1
+./build.sh beta -t openrgb-gui-unraid:beta
+OPENRGB_VERSION=alpha GITLAB_TOKEN=… ./build.sh
 ```
-modprobe i2c-dev
-modprobe i2c-piix4
+
+`build.sh` resolves the selector on the host, pins the build to the exact tag/commit and fills
+the labels. If your `docker` CLI talks to another machine, set `BUILD_CONTEXT` to the checkout
+path as that machine sees it. A plain `docker build -f Dockerfile.gui --build-arg
+OPENRGB_VERSION=… .` works too, without the version labels.
+
+The GitHub workflow (`.github/workflows/build-docker.yml`) runs only on manual dispatch, with an
+`openrgb_version` input and an optional push to GHCR.
+
+## Unraid template
+
+[`Bluscream/Unraid-Templates` → `openrgb-gui-unraid.xml`](https://github.com/Bluscream/Unraid-Templates):
+unprivileged, appdata `/mnt/user/appdata/openrgb`, WebUI on port 5800, SDK on 6742.
+
+## Controlling it from elsewhere
+
+Point any OpenRGB SDK client at `SERVER:6742`: another OpenRGB (Settings → SDK Client → add
+the server), Home Assistant's OpenRGB integration, or an SDK library such as
+`openrgb-python`. From a shell with OpenRGB installed:
+
+```sh
+openrgb --client SERVER:6742 --list-devices
 ```
 
-###### ✅ Intel (e.g. ASUS Z-series boards)
-```
-modprobe i2c-dev
-modprobe i2c-i801
-```
+(That command also runs local detection first, so it can take a while and lists local devices
+too.)
 
-Example of final `/boot/confic/go` file:
-```
-#!/bin/bash
-# Start the Management Utility
-/usr/local/sbin/emhttp 
+## License
 
-#CajunCoding - 10/23/2025
-# Added to enable OpenRGB on the MSI B450 Mortar Titanium Motherboard as outlined in the Github Readme:
-# https://github.com/cajuncoding/OpenRGB-GUI-Unraid
-modprobe i2c-dev
-modprobe i2c-piix4
-```
-
-These modules expose the SMBus interface required by OpenRGB. You can verify device presence with:
-```
-ls /dev/i2c-*
-```
-
-If no devices appear, check your BIOS settings for SMBus or RGB control options.
-
-## 📦 Unraid Template Setup
-
-In your Unraid Docker template:
-
-- **Repository:** `cajuncoding/openrgb-gui-unraid:latest`
-- **Environment Variables:**
-  - `PLUGIN_URLS` → pipe-delimited list of plugin URLs
-- **Volume Mappings:**
-  - `/config` → persistent storage for OpenRGB settings and plugins
-
-## 🎨 Loading RGB Profiles via Command Line
-
-After configuring OpenRGB profiles through the GUI the files are saved as `.orp` into the AppData folder for Unraid.
-
-The profiles can then be loaded running docker exec commands.  This allows you to dynamically change the RGB based on various events, integrations, etc. from console scripts.
-
-The name of the container is required; you can run `docker ps` on the host to find all running container names but it will generally match or be accessible from the Unraid Docker template.
-
-To run a profile named `Off.orp` in a Docker Image named `openrgb-gui-unraid`:
-```
-docker exec openrgb-gui-unraid /usr/app/openrgb --profile /config/xdg/config/OpenRGB/Off.orp
-```
+GPL-2.0, like OpenRGB. See [LICENSE](LICENSE).
