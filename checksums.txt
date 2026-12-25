@@ -14,3 +14,5 @@ e3c331b15deda7bf5562ea86b6a51163ea0a587a971c70bb8cf5bda2a54105cd  libhidapi-hotp
 # Default Effects plugin (https://codeberg.org/OpenRGB/OpenRGBEffectsPlugin/releases); the
 # container verifies it at runtime through DEFAULT_PLUGIN_URLS' #sha256= suffix.
 fff6ce7e1a9f02795b0ec0792bddbebb43bbdb32fd47fd006e7fbb92ecb84f2f  OpenRGBEffectsPlugin_1.1_Trixie_amd64_f211d08.deb
+# Tailscale for the Unraid hook (https://pkgs.tailscale.com/stable/; matches the published .sha256)
+c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7  tailscale_1.106.6_amd64.tgz

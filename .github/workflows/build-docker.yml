@@ -59,6 +59,7 @@ jobs:
             echo "tag=${tag}"
             echo "pin=${tag:-$commit}"
             echo "tags=${tags}"
+            echo "immutable=${image}:${version}-${GITHUB_SHA::7}"
             echo "created=$(date --utc +%Y-%m-%dT%H:%M:%SZ)"
           } >> "$GITHUB_OUTPUT"
 
@@ -71,6 +72,20 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # <version>-<sha7> is immutable (same rule as build.sh): never overwrite an existing one.
+      - name: Refuse to overwrite the immutable tag
+        if: inputs.push
+        env:
+          REF: ${{ steps.resolve.outputs.immutable }}
+        run: |
+          set -euo pipefail
+          if out="$(docker buildx imagetools inspect --raw "$REF" 2>&1)"; then
+            echo "$REF already exists; commit a change for a new revision tag" >&2
+            exit 1
+          fi
+          grep -qiE 'not found|manifest unknown|MANIFEST_UNKNOWN|404' <<<"$out" \
+            || { echo "cannot look up $REF: $out" >&2; exit 1; }
 
       - name: Build (and push)
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
@@ -88,6 +103,7 @@ jobs:
             OPENRGB_TAG=${{ steps.resolve.outputs.tag }}
             IMAGE_REVISION=${{ github.sha }}
             IMAGE_CREATED=${{ steps.resolve.outputs.created }}
+            REQUIRE_DEFAULT_PLUGIN=${{ inputs.push && '1' || '0' }}
           secrets: |
             gitlab_token=${{ secrets.GITLAB_TOKEN }}
           cache-from: type=gha

@@ -14,8 +14,11 @@ web="${WEB_LISTENING_PORT:-5800}"
 every="${HEALTHCHECK_SDK_EVERY:-10}"
 [[ "$every" =~ ^[1-9][0-9]*$ ]] || every=10
 state=/tmp/.healthcheck-count
-host=127.0.0.1
-[[ "${OPENRGB_SERVER_HOST:-0.0.0.0}" =~ ^(0\.0\.0\.0|::|127\.0\.0\.1)$ ]] || host="$OPENRGB_SERVER_HOST"
+# Same bind address as startapp.sh (auto-bridge: the container's Docker network address).
+# shellcheck source=sdk-host.sh
+source /usr/local/lib/openrgb-container/sdk-host.sh
+host="$(resolve_sdk_host)" || exit 1
+[[ "$host" =~ ^(0\.0\.0\.0|::)$ ]] && host=127.0.0.1
 
 sdk_handshake() {
     local reply

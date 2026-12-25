@@ -24,7 +24,7 @@ in this fork:
 
 | Tag | Meaning |
 | :--- | :--- |
-| `1.1-<rev>` (e.g. `1.1-0a1b2c3`) | Immutable: OpenRGB 1.1 built from this repo's commit `<rev>`. Pin deployments to this. `build.sh --push` refuses to overwrite one that already exists, and to push a commit that is not on a remote branch. |
+| `1.1-<rev>` (e.g. `1.1-0a1b2c3`) | Immutable: OpenRGB 1.1 built from this repo's commit `<rev>`. Pin deployments to this. `build.sh --push` (and a pushing workflow run) refuses to overwrite one that holds another image, stops if a registry lookup fails, and refuses a commit that is not on a remote branch. A retry after a half-finished push skips registries that already hold this exact build. |
 | `1.1` | Newest image build of OpenRGB 1.1 |
 | `latest` / `beta` / `alpha` | Newest build of that channel (moves only when that channel is built by name) |
 
@@ -39,7 +39,7 @@ in this fork:
 | Variable | Default | Meaning |
 | :--- | :--- | :--- |
 | `OPENRGB_SERVER_PORT` | `6742` | SDK server port inside the container (map the same container port) |
-| `OPENRGB_SERVER_HOST` | `0.0.0.0` | SDK server bind address (`127.0.0.1`: only plugins inside the container use it) |
+| `OPENRGB_SERVER_HOST` | `auto-bridge` | SDK server bind address. `auto-bridge`: the container's Docker network address (published port works, `127.0.0.1` and so the Tailscale hook's node do not); `0.0.0.0`: all addresses; `127.0.0.1`: only inside the container |
 | `PLUGIN_URLS` | *(empty)* | Pipe-delimited https `.so`/`.deb` URLs, each optionally pinned with `#sha256=<hex>`. Empty: the official Effects plugin for the image's OpenRGB version. `none`: no downloads. |
 | `OPENRGB_INITIAL_PROFILE` | | Profile to load at start |
 | `OPENRGB_LOGLEVEL` | `verbose` | OpenRGB log level shown in the container log (`verbose` lists each plugin load) |
@@ -78,7 +78,10 @@ port plus a request to the web GUI. Run with `--restart=unless-stopped`.
   port 5900 on Unraid: VMs take VNC ports from 5900 upward.
 - **SDK server (6742)**: the OpenRGB protocol has no authentication. Publish it only on a trusted
   network, bind the host side to one address (`-p 192.168.1.10:6742:6742`), or set
-  `OPENRGB_SERVER_HOST=127.0.0.1` and drop the port mapping when only plugins use it.
+  `OPENRGB_SERVER_HOST=127.0.0.1` and drop the port mapping when only plugins use it. The default
+  `auto-bridge` keeps it off the container's own Tailscale node (see Tailscale).
+- **Secrets and plugins**: `WEB_AUTHENTICATION_PASSWORD` and `VNC_PASSWORD` are removed from
+  OpenRGB's environment before it starts, so plugins do not inherit them.
 
 ## Plugins
 
@@ -177,10 +180,10 @@ tag/commit built), `org.opencontainers.image.revision`/`created`/`version`, and
 
 Upstream publishes no checksums or signatures, so [`checksums.txt`](checksums.txt) pins the
 sha256 of every file the build downloads (OpenRGB `.deb`, hidapi-hotplug packages, default
-Effects plugin). An asset missing from the list fails the build unless `ALLOW_UNVERIFIED=1`; the
+Effects plugin, Tailscale tarball). An asset missing from the list fails the build unless `ALLOW_UNVERIFIED=1`; the
 log then prints its hash to add. A listed asset with another hash always fails. This includes
-the default Effects plugin; build with `REQUIRE_DEFAULT_PLUGIN=1` (`--build-arg`) to also fail a
-stable build when Codeberg lists no plugin for it. Building a new OpenRGB release means adding its
+the default Effects plugin; `REQUIRE_DEFAULT_PLUGIN=1` (`--build-arg`; `build.sh --push` and a
+pushing workflow run set it) also fails a stable build when Codeberg lists no plugin for it. Building a new OpenRGB release means adding its
 lines (the `.deb` and the plugin) first:
 
 ```sh
@@ -223,8 +226,8 @@ The GitHub workflow (`.github/workflows/build-docker.yml`) runs only on manual d
 
 - **Plugins not loaded**: `docker logs OpenRGB | grep -E 'PluginManager|init-openrgb-plugins'`.
   A Qt 5 / plugin API 4 build is rejected by OpenRGB. "no plugin loaded …s after start" from the
-  watchdog means a modal dialog is open: open the web GUI and close it (The watchdog runs only at log level
-  verbose, debug or trace, since only those log plugin loads.)
+  watchdog means a modal dialog is open: open the web GUI and close it. The watchdog runs only at log level
+  verbose, debug or trace (4–6), since only those log plugin loads.
 - **Container unhealthy**: `docker inspect --format '{{json .State.Health}}' OpenRGB`; the
   health check needs the SDK server to answer a protocol handshake.
 - **Web GUI asks for a login you don't know**: the credentials are the
@@ -255,18 +258,40 @@ enabling:
    `https+insecure://localhost` with Serve port `5800` (the hook appends `:<port>` to the target
    itself; Serve then accepts the self-signed cert), or turn
    `SECURE_CONNECTION` off and rely on Tailscale's HTTPS (then web authentication is off too).
-4. After the first login the hook warns that the node key expires (180 days): disable key
+4. To make the GUI reachable **only** through the tailnet, set `WEB_LOCALHOST_ONLY=1` and remove
+   the 5800 host port; Serve still reaches it on `localhost`.
+5. Enable "Use Tailscale", start, and open the login URL printed in the container log once.
+   OpenRGB starts only after that login.
+6. After that login the hook warns that the node key expires (180 days): disable key
    expiry for the `rgb` machine in the Tailscale admin console
    (https://login.tailscale.com/admin/machines), or the GUI drops off the tailnet until you log
    in again.
-5. To make the GUI reachable **only** through the tailnet, set `WEB_LOCALHOST_ONLY=1` and remove
-   the 5800 host port; Serve still reaches it on `localhost`.
-6. Enable "Use Tailscale", start, and open the login URL printed in the container log once.
-   OpenRGB starts only after that login.
 
-Result: `https://rgb.<tailnet>.ts.net/` (GUI). The SDK port is not forwarded through the
-container's Tailscale node; reach it via the Unraid host's tailnet name, e.g.
-`<server>.<tailnet>.ts.net:6742` (the published port).
+Result: `https://rgb.<tailnet>.ts.net/` (GUI). Reach the SDK via the Unraid host's tailnet name,
+e.g. `<server>.<tailnet>.ts.net:6742` (the published port), not via `rgb`.
+
+What the image does for the hook:
+
+- **Tailscale is baked in** (pinned version, checksum in `checksums.txt`), so the hook skips its
+  `apt-get` and its unverified download of the newest release on every container creation.
+- **Control socket outside `/run`**: the base image's `/init` empties `/run`, which used to delete
+  tailscaled's socket. `/usr/bin/tailscale(d)` are wrappers using
+  `/var/lib/tailscale-run/tailscaled.sock` (root-only), so `docker exec OpenRGB tailscale status`
+  and `tailscale serve status` work.
+- **No tailscaled log in appdata**: `TAILSCALE_LOG=false` is the image default (the hook would
+  otherwise append to `/var/log/tailscaled` = `/config/log/tailscaled`, readable by the app user
+  and never rotated). Set `TAILSCALE_LOG=true` to debug.
+- **SDK not reachable through `rgb`**: userspace tailscaled forwards *every* tailnet port of the
+  `rgb` node to the container's `127.0.0.1`, not only the Serve port. The SDK therefore binds
+  only to the container's Docker network address (`OPENRGB_SERVER_HOST=auto-bridge`), which the
+  published port reaches and `127.0.0.1` does not: `rgb.<tailnet>.ts.net:6742` is refused.
+  Setting `OPENRGB_SERVER_HOST=0.0.0.0` brings that exposure back.
+- **Port 5800 on the `rgb` tailnet IP**: for the same reason `https://<rgb tailnet IP>:5800/`
+  answers directly (same login as Serve; the certificate is the self-signed one).
+
+Defense in depth (tailnet policy, admin console → Access controls): allow only tcp:443 to the
+node, e.g. tag it `tag:rgb` and grant `{"src": ["autogroup:member"], "dst": ["tag:rgb"], "ip":
+["tcp:443"]}` while no other rule matches it.
 
 ## Controlling it from elsewhere
 

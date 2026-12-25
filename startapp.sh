@@ -60,7 +60,11 @@ if ! [[ "$port" =~ ^[0-9]+$ ]] || ((port < 1024 || port > 65535)); then
     exit 1
 fi
 
-args=(--gui --server --server-host "${OPENRGB_SERVER_HOST:-0.0.0.0}" --server-port "$port")
+# shellcheck source=sdk-host.sh
+source /usr/local/lib/openrgb-container/sdk-host.sh
+host="$(resolve_sdk_host)" || exit 1
+
+args=(--gui --server --server-host "$host" --server-port "$port")
 [[ "${OPENRGB_NOAUTOCONNECT:-1}" == 1 ]] && args+=(--noautoconnect)
 # verbose (the image default) logs each plugin load / rejection to the container log.
 [[ -n "${OPENRGB_LOGLEVEL:-}" ]] && args+=(--loglevel "$OPENRGB_LOGLEVEL" -v)
@@ -72,15 +76,19 @@ if [[ -n "${OPENRGB_EXTRA_ARGS:-}" ]]; then
         warn "cannot parse OPENRGB_EXTRA_ARGS (unbalanced quotes?): $OPENRGB_EXTRA_ARGS"
         exit 1
     fi
-    mapfile -t extra <<<"$raw"
-    args+=("${extra[@]}")
+    # Whitespace only: xargs prints nothing, and mapfile would turn that into one empty argument.
+    if [[ -n "$raw" ]]; then
+        mapfile -t extra <<<"$raw"
+        args+=("${extra[@]}")
+    fi
 fi
 
 # Watchdog: if no plugin was loaded within OPENRGB_PLUGIN_WATCHDOG seconds, a modal dialog is most
 # likely blocking OpenRGB (e.g. upstream reworded the I2C warning). Say so loudly in the log.
 # "Loaded plugin" is only logged at verbose level or above, so skip it at quieter levels.
 watchdog="${OPENRGB_PLUGIN_WATCHDOG:-120}"
-case "${OPENRGB_LOGLEVEL:-}" in verbose | debug | trace) ;; *) watchdog=0 ;; esac
+# Numeric levels: 0 fatal ... 4 verbose, 5 debug, 6 trace.
+case "${OPENRGB_LOGLEVEL:-}" in verbose | debug | trace | 4 | 5 | 6) ;; *) watchdog=0 ;; esac
 if [[ "$watchdog" =~ ^[1-9][0-9]*$ && -n "$(find "${CONFIG_DIR}/plugins" -maxdepth 1 -name '*.so' -print -quit 2>/dev/null)" ]]; then
     marker="$(mktemp)"
     (
@@ -96,4 +104,6 @@ fi
 
 printf '[startapp] %s\n' "$(openrgb --version 2>/dev/null | head -n 1)" >&2
 printf '[startapp] exec openrgb %s\n' "${args[*]}" >&2
-exec /usr/bin/openrgb "${args[@]}"
+# OpenRGB loads plugins (native code) into its own process: keep the login secrets out of its
+# environment. The base image's services read them before this script runs.
+exec env -u WEB_AUTHENTICATION_PASSWORD -u VNC_PASSWORD /usr/bin/openrgb "${args[@]}"

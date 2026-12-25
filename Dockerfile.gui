@@ -11,6 +11,7 @@
 #   ALLOW_UNVERIFIED 1: accept downloads missing from checksums.txt (default: fail)
 #   REQUIRE_DEFAULT_PLUGIN 1: fail a stable build when no default Effects plugin is found
 #   HIDAPI_VERSION   override the hidapi-hotplug version (default: set in scripts/fetch-openrgb.sh)
+#   TAILSCALE_VERSION  Tailscale release baked in for Unraid's Tailscale hook (needs a checksums.txt line)
 #   ALLOW_NO_DIALOG_HASH 1: build even when the I2C dialog text is not found in the binary
 #   GITLAB_TOKEN     pass as a build secret (--secret id=gitlab_token) for alpha/commit lookups
 #
@@ -21,6 +22,7 @@
 ARG BASE_IMAGE=jlesage/baseimage-gui:debian-13-v4.15.4@sha256:565e4532f0f76c1d903130250fe610acad39de5145b04fceaefca2d37f8f0be3
 ARG DEBIAN_IMAGE=debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 ARG HIDAPI_VERSION=
+ARG TAILSCALE_VERSION=1.106.6
 
 # ------------------------------------------------------------------------------------------------
 FROM ${DEBIAN_IMAGE} AS fetch
@@ -39,6 +41,26 @@ RUN --mount=type=secret,id=gitlab_token,required=false \
     if [ -s /run/secrets/gitlab_token ]; then GITLAB_TOKEN="$(cat /run/secrets/gitlab_token)"; export GITLAB_TOKEN; fi \
     && OPENRGB_VERSION="$OPENRGB_VERSION" OPENRGB_BUILD="$OPENRGB_BUILD" HIDAPI_VERSION="$HIDAPI_VERSION" \
        ALLOW_UNVERIFIED="$ALLOW_UNVERIFIED" REQUIRE_DEFAULT_PLUGIN="$REQUIRE_DEFAULT_PLUGIN" /build/scripts/fetch-openrgb.sh /out
+
+# ------------------------------------------------------------------------------------------------
+# Tailscale for Unraid's container hook: pinned and checksummed (checksums.txt), so the hook finds
+# /usr/bin/tailscale(d) and skips its apt-get + download of whatever release is newest.
+FROM ${DEBIAN_IMAGE} AS tailscale
+ARG TAILSCALE_VERSION
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY checksums.txt /build/checksums.txt
+RUN set -eu; \
+    file="tailscale_${TAILSCALE_VERSION}_amd64.tgz"; \
+    sum="$(awk -v f="$file" '$2 == f { print $1 }' /build/checksums.txt)"; \
+    [ -n "$sum" ] || { echo "error: $file is not in checksums.txt" >&2; exit 1; }; \
+    curl -fsSL --proto '=https' --retry 3 --max-time 300 -o "/tmp/$file" "https://pkgs.tailscale.com/stable/$file"; \
+    echo "$sum  /tmp/$file" | sha256sum -c -; \
+    mkdir -p /out; \
+    tar -C /tmp -xzf "/tmp/$file"; \
+    install -m 0755 "/tmp/tailscale_${TAILSCALE_VERSION}_amd64/tailscale" "/tmp/tailscale_${TAILSCALE_VERSION}_amd64/tailscaled" /out/
 
 # ------------------------------------------------------------------------------------------------
 # OpenRGB shows a modal "I2C/SMBus interfaces failed to initialize" box when it cannot open
@@ -95,7 +117,8 @@ ENV KEEP_APP_RUNNING=1 \
     OPENRGB_HIDE_I2C_WARNING=1 \
     OPENRGB_SKIP_ZONE_CHECKS=1 \
     OPENRGB_SERVER_PORT=6742 \
-    OPENRGB_SERVER_HOST=0.0.0.0 \
+    OPENRGB_SERVER_HOST=auto-bridge \
+    TAILSCALE_LOG=false \
     OPENRGB_KEEP_LOGS=20 \
     PLUGIN_URLS= \
     OPENRGB_EXTRA_ARGS=
@@ -125,6 +148,12 @@ RUN --mount=type=bind,from=fetch,source=/out,target=/tmp/openrgb \
     set-cont-env APP_VERSION "${version:-$OPENRGB_RESOLVED_VERSION}"; \
     openrgb --version
 
+# Tailscale (used only when the Unraid template enables it): real binaries in /usr/lib/tailscale,
+# wrappers that move the control socket out of /run (see tailscale-wrapper.sh).
+COPY --from=tailscale --chmod=0755 /out/tailscale /out/tailscaled /usr/lib/tailscale/
+COPY --chmod=0755 tailscale-wrapper.sh /usr/bin/tailscale
+COPY --chmod=0755 tailscale-wrapper.sh /usr/bin/tailscaled
+COPY --chmod=0755 sdk-host.sh /usr/local/lib/openrgb-container/sdk-host.sh
 COPY --chmod=0755 startapp.sh /startapp.sh
 COPY --chmod=0755 init-openrgb-plugins.sh /init-openrgb-plugins.sh
 COPY --chmod=0755 healthcheck.sh /healthcheck.sh
