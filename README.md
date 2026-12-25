@@ -252,7 +252,8 @@ enabling:
 2. Keep the `ORG_CMD=/init` variable: the hook replaces the entrypoint and starts `ORG_CMD`;
    without it the container exits with a working tunnel and no OpenRGB.
 3. With `SECURE_CONNECTION=1`, set the template's Tailscale Serve target to
-   `https+insecure://localhost:5800` (Serve then accepts the self-signed cert), or turn
+   `https+insecure://localhost` with Serve port `5800` (the hook appends `:<port>` to the target
+   itself; Serve then accepts the self-signed cert), or turn
    `SECURE_CONNECTION` off and rely on Tailscale's HTTPS (then web authentication is off too).
 4. To make the GUI reachable **only** through the tailnet, set `WEB_LOCALHOST_ONLY=1` and remove
    the 5800 host port; Serve still reaches it on `localhost`.
